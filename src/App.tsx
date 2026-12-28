@@ -21,6 +21,7 @@ import {
   X,
   Wrench,
   AlertTriangle,
+  Calendar,
 } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
@@ -240,6 +241,36 @@ export default function App() {
   }, []);
 
   const serverNowMs = tickNow + serverOffsetMs;
+
+  // Live Cambodia time (Asia/Phnom_Penh) greeting, HH:mm:ss clock & calendar date for cinema hero
+  const heroClock = useMemo(() => {
+    const nowDate = new Date(serverNowMs);
+    const timeStr = new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZone: 'Asia/Phnom_Penh',
+    }).format(nowDate);
+    const dateStr = new Intl.DateTimeFormat('km-KH', {
+      weekday: 'long',
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+      numberingSystem: 'latn',
+      timeZone: 'Asia/Phnom_Penh',
+    }).format(nowDate);
+    const hourNum = Number(timeStr.slice(0, 2));
+    const greeting =
+      hourNum >= 5 && hourNum < 12
+        ? 'អរុណសួស្តី'
+        : hourNum >= 12 && hourNum < 17
+        ? 'ទិវាសួស្តី'
+        : hourNum >= 17 && hourNum < 20
+        ? 'សាយណ្ហសួស្តី'
+        : 'រាត្រីសួស្តី';
+    return { timeStr, dateStr, greeting };
+  }, [serverNowMs]);
 
   // Apply theme
   useEffect(() => {
@@ -1299,29 +1330,69 @@ export default function App() {
                 </div>
               </section>
             ) : (
-              <section className="relative rounded-2xl overflow-hidden border border-white/10 min-h-[300px] md:min-h-[380px] flex items-end">
+              <section className="relative rounded-2xl overflow-hidden border border-white/10 min-h-[380px] sm:min-h-[430px] md:min-h-[480px] flex flex-col items-center justify-start px-6 sm:px-10 pt-8 sm:pt-12 pb-12 text-center shadow-2xl">
                 <PosterImage
                   src={HERO_BANNER_IMAGE}
                   alt={vault.settings.appName}
                   title={vault.settings.appName}
-                  className="absolute inset-0 w-full h-full object-cover"
+                  className="absolute inset-0 w-full h-full object-cover object-center scale-[1.01]"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/70 to-[#090A0D]/20" />
-                <div className="relative z-10 p-6 sm:p-10 max-w-2xl space-y-4">
-                  <h1 className="text-3xl sm:text-5xl font-bold text-[#F4F1EA] leading-tight [text-wrap:balance]">
+                {/* Balanced cinema scrim: stronger upper contrast for typography, open center to reveal Angkor & lanterns */}
+                <div className="absolute inset-0 bg-gradient-to-b from-[#090A0D]/85 via-[#090A0D]/42 to-[#090A0D]/72" />
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(212,162,76,0.14),transparent_58%)]"
+                />
+
+                <div className="relative z-10 w-full max-w-3xl mx-auto flex flex-col items-center space-y-4 sm:space-y-5">
+                  {/* Clean unboxed date & live HH:mm:ss time bar */}
+                  <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs sm:text-[13px] text-[#F4F1EA]/90 tracking-wide">
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                      <Calendar className="w-3.5 h-3.5 text-[#D4A24C] shrink-0" />
+                      <span className="tabular-nums">{heroClock.dateStr}</span>
+                    </span>
+                    <span aria-hidden="true" className="text-[#D4A24C]/70 hidden sm:inline">
+                      ·
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-mono font-semibold text-[#D4A24C] tabular-nums">
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>{heroClock.timeStr}</span>
+                    </span>
+                  </div>
+
+                  {/* Welcome line */}
+                  <p className="text-sm sm:text-base font-medium text-[#E5B869] tracking-wide">
+                    {heroClock.greeting} ·{' '}
+                    {currentProfile
+                      ? `សូមស្វាគមន៍ ${currentProfile.displayName} មកកាន់`
+                      : 'សូមស្វាគមន៍មកកាន់'}
+                  </p>
+
+                  {/* Cinema-standard centered headline */}
+                  <h1 className="text-[clamp(2rem,4.8vw,3.6rem)] font-bold text-[#F4F1EA] leading-[1.15] tracking-tight drop-shadow-[0_6px_28px_rgba(0,0,0,0.75)] [text-wrap:balance]">
                     {vault.settings.appName}
                   </h1>
-                  {!currentProfile && (
-                    <p className="text-sm sm:text-base text-[#F4F1EA]/80 leading-relaxed max-w-xl">
-                      សូមចូលគណនីដើម្បីទស្សនារឿងភាគខ្មែរ និងគ្រប់គ្រងសិទ្ធិទស្សនារបស់អ្នក។
-                    </p>
-                  )}
-                  <div className="flex flex-wrap items-center gap-3 pt-1">
+
+                  {/* Refined hairline cinema divider */}
+                  <div
+                    aria-hidden="true"
+                    className="w-28 sm:w-36 h-px bg-gradient-to-r from-transparent via-[#D4A24C] to-transparent"
+                  />
+
+                  {/* Subtitle */}
+                  <p className="text-xs sm:text-sm md:text-base text-[#F4F1EA]/85 leading-relaxed max-w-xl drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)]">
+                    {currentProfile
+                      ? 'បណ្ណាល័យរឿងភាគខ្មែរ កម្រិត HD · រូបភាព និងសម្លេងច្បាស់ · ទស្សនាបានគ្រប់ពេលវេលា'
+                      : 'បណ្ណាល័យរឿងភាគខ្មែរ កម្រិត HD · សូមចូលគណនីដើម្បីចាប់ផ្តើមទស្សនា'}
+                  </p>
+
+                  {/* Centered primary CTA */}
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                     {!currentProfile ? (
                       <button
                         type="button"
                         onClick={() => setAuthModalOpen(true)}
-                        className="min-h-[46px] px-6 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 transition-colors"
+                        className="min-h-[46px] px-7 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 whitespace-nowrap shadow-[0_8px_24px_rgba(212,162,76,0.28)] transition-colors"
                       >
                         <Play className="w-4 h-4 fill-current" />
                         <span>ចូលគណនីឥឡូវ</span>
@@ -1330,18 +1401,29 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setActiveTab('admin')}
-                        className="min-h-[46px] px-6 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 transition-colors"
+                        className="min-h-[46px] px-7 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 whitespace-nowrap shadow-[0_8px_24px_rgba(212,162,76,0.28)] transition-colors"
                       >
+                        <Shield className="w-4 h-4" />
                         <span>បើកផ្ទាំង Admin</span>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('redeem')}
-                        className="min-h-[46px] px-6 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 transition-colors"
-                      >
-                        <span>បញ្ចូល Key</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('redeem')}
+                          className="min-h-[46px] px-7 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 whitespace-nowrap shadow-[0_8px_24px_rgba(212,162,76,0.28)] transition-colors"
+                        >
+                          <KeyRound className="w-4 h-4" />
+                          <span>បញ្ចូល Key</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('timer')}
+                          className="min-h-[46px] px-6 rounded-lg bg-[#111318]/80 hover:bg-[#171A21] border border-white/15 backdrop-blur-sm text-[#F4F1EA] text-sm font-medium whitespace-nowrap transition-colors"
+                        >
+                          មើលកញ្ចប់ទស្សនា
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
