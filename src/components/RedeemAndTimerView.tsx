@@ -12,10 +12,12 @@ import {
   Wallet,
   ShoppingBag,
   Loader2,
+  Mail,
 } from 'lucide-react';
 import type {
   AppSettings,
   DeviceBindingState,
+  LicenseKey,
   MembershipStatus,
   PaymentSubmission,
   PricingPlan,
@@ -40,6 +42,9 @@ interface RedeemAndTimerViewProps {
   serverNowMs: number;
   deviceLabel?: string;
   deviceBindingState?: DeviceBindingState;
+  activeKey?: LicenseKey | null;
+  nextDeviceChangeAt?: number;
+  onOpenDeviceChangeOtp?: () => void;
   purchasingPlanId?: string | null;
   onRedeemKey: (code: string) => Promise<void>;
   onSubmitPlanPayment: (payload: {
@@ -61,6 +66,9 @@ export function RedeemAndTimerView({
   serverNowMs,
   deviceLabel = '',
   deviceBindingState = 'CHECKING',
+  activeKey = null,
+  nextDeviceChangeAt = 0,
+  onOpenDeviceChangeOtp,
   purchasingPlanId = null,
   onRedeemKey,
   onSubmitPlanPayment,
@@ -270,6 +278,71 @@ export function RedeemAndTimerView({
             <p className="text-sm font-medium text-[#F4F1EA] truncate">{deviceStatusText}</p>
           </div>
         </div>
+
+        {activeKey && (
+          <div className="pt-4 border-t border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[#9A9890]">Active License Key:</span>
+                <span className="font-mono font-semibold text-[#D4A24C]">{activeKey.keyCode}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded border font-mono text-[10px] font-semibold ${
+                    activeKey.status === 'ACTIVE'
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : activeKey.status === 'SUSPENDED'
+                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      : 'bg-red-500/15 border-red-500/35 text-red-300'
+                  }`}
+                >
+                  {activeKey.status}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded border font-mono text-[10px] ${
+                    activeKey.boundDeviceHash
+                      ? activeKey.migratedAutoBound
+                        ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : 'bg-white/5 border-white/15 text-[#9A9890]'
+                  }`}
+                >
+                  {activeKey.boundDeviceHash
+                    ? activeKey.migratedAutoBound
+                      ? 'LEGACY AUTO-BOUND'
+                      : 'BOUND'
+                    : 'UNBOUND'}
+                </span>
+              </div>
+              <p className="text-[#9A9890] flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                <span>
+                  សកម្មភាពចុងក្រោយ៖{' '}
+                  {activeKey.lastActivityAt ? formatDateKm(activeKey.lastActivityAt) : '—'}
+                </span>
+                <span>
+                  ប្តូរឧបករណ៍បន្ទាប់៖{' '}
+                  <span className={nextDeviceChangeAt > serverNowMs ? 'text-amber-300 font-semibold' : 'text-emerald-300'}>
+                    {nextDeviceChangeAt > serverNowMs
+                      ? `${formatDateKm(nextDeviceChangeAt)} (${Math.max(
+                          1,
+                          Math.ceil((nextDeviceChangeAt - serverNowMs) / (24 * 60 * 60 * 1000))
+                        )} ថ្ងៃទៀត)`
+                      : 'អាចប្តូរបាន (1 ដង / 30 ថ្ងៃ)'}
+                  </span>
+                </span>
+              </p>
+            </div>
+            {onOpenDeviceChangeOtp && activeKey.status === 'ACTIVE' && (
+              <button
+                type="button"
+                onClick={onOpenDeviceChangeOtp}
+                disabled={nextDeviceChangeAt > serverNowMs}
+                className="min-h-[38px] px-4 rounded-lg bg-[#171A21] hover:bg-white/10 border border-[#D4A24C]/40 disabled:opacity-50 text-xs font-semibold text-[#D4A24C] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>ប្តូរឧបករណ៍ (Email OTP)</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Membership Shop — Direct Instant Wallet Purchase / Renewal */}

@@ -144,23 +144,53 @@
     },
     "LicenseKey": {
       "title": "LicenseKey",
-      "description": "Unique license key matched to plan duration (optional legacy redemption).",
+      "description": "Unique license key strictly bound to one account and one active device with rolling 30-day OTP device change tracking.",
       "type": "object",
       "properties": {
         "keyCode": { "type": "string", "minLength": 4, "maxLength": 64 },
         "durationDays": { "type": "number" },
         "planId": { "type": "string", "maxLength": 128 },
         "planName": { "type": "string", "maxLength": 80 },
-        "status": { "type": "string", "enum": ["UNUSED", "ACTIVE", "EXPIRED", "REVOKED"] },
+        "status": { "type": "string", "enum": ["UNUSED", "ACTIVE", "SUSPENDED", "EXPIRED", "REVOKED"] },
         "issuedToUid": { "type": "string", "maxLength": 128 },
         "issuedToEmail": { "type": "string", "maxLength": 160 },
         "redeemedByUid": { "type": "string", "maxLength": 128 },
         "redeemedByEmail": { "type": "string", "maxLength": 160 },
         "createdAt": { "type": "number" },
         "redeemedAt": { "type": "number" },
-        "expiresAt": { "type": "number" }
+        "expiresAt": { "type": "number" },
+        "boundDeviceHash": { "type": "string", "maxLength": 128 },
+        "boundDeviceLabel": { "type": "string", "maxLength": 80 },
+        "boundAt": { "type": "number" },
+        "lastActivityAt": { "type": "number" },
+        "lastDeviceChangeAt": { "type": "number" },
+        "deviceChangeCount": { "type": "number" },
+        "sessionVersion": { "type": "number" },
+        "suspendedAt": { "type": "number" },
+        "suspendedReason": { "type": "string", "maxLength": 200 },
+        "migratedAutoBound": { "type": "boolean" }
       },
       "required": ["keyCode", "durationDays", "status", "createdAt"]
+    },
+    "KeyDeviceOtpChallenge": {
+      "title": "KeyDeviceOtpChallenge",
+      "description": "Backend-only hashed Email OTP verification challenge for rolling 30-day License Key device transfers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "keyCode": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "targetDeviceHash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "targetDeviceLabel": { "type": "string", "maxLength": 80 },
+        "otpSalt": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "otpHash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "attempts": { "type": "number" },
+        "maxAttempts": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "consumed": { "type": "boolean" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "uid", "keyCode", "targetDeviceHash", "otpSalt", "otpHash", "attempts", "maxAttempts", "expiresAt", "consumed", "createdAt"]
     },
     "WalletTransaction": {
       "title": "WalletTransaction",
@@ -222,7 +252,11 @@
     },
     "/keys/{keyCode}": {
       "schema": { "$ref": "#/entities/LicenseKey" },
-      "description": "Auto-generated and manual license keys."
+      "description": "Auto-generated and manual license keys with one-account, one-device binding."
+    },
+    "/keyDeviceOtps/{challengeId}": {
+      "schema": { "$ref": "#/entities/KeyDeviceOtpChallenge" },
+      "description": "Backend-only hashed Email OTP challenges (zero client read/write)."
     },
     "/transactions/{txId}": {
       "schema": { "$ref": "#/entities/WalletTransaction" },

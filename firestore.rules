@@ -182,11 +182,14 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'keyCode', 'durationDays', 'planId', 'planName', 'status',
           'issuedToUid', 'issuedToEmail', 'redeemedByUid', 'redeemedByEmail',
-          'createdAt', 'redeemedAt', 'expiresAt'
+          'createdAt', 'redeemedAt', 'expiresAt',
+          'boundDeviceHash', 'boundDeviceLabel', 'boundAt', 'lastActivityAt',
+          'lastDeviceChangeAt', 'deviceChangeCount', 'sessionVersion',
+          'suspendedAt', 'suspendedReason', 'migratedAutoBound'
         ])
         && data.keyCode is string && data.keyCode.size() >= 4 && data.keyCode.size() <= 64
         && data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 3650
-        && data.status in ['UNUSED', 'ACTIVE', 'EXPIRED', 'REVOKED']
+        && data.status in ['UNUSED', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'REVOKED']
         && data.createdAt is number
         && (!('planId' in data) || (data.planId is string && data.planId.size() <= 128))
         && (!('planName' in data) || (data.planName is string && data.planName.size() <= 80))
@@ -195,7 +198,17 @@ service cloud.firestore {
         && (!('redeemedByUid' in data) || (data.redeemedByUid is string && data.redeemedByUid.size() <= 128))
         && (!('redeemedByEmail' in data) || (data.redeemedByEmail is string && data.redeemedByEmail.size() <= 160))
         && (!('redeemedAt' in data) || data.redeemedAt is number)
-        && (!('expiresAt' in data) || data.expiresAt is number);
+        && (!('expiresAt' in data) || data.expiresAt is number)
+        && (!('boundDeviceHash' in data) || (data.boundDeviceHash is string && data.boundDeviceHash.size() <= 128))
+        && (!('boundDeviceLabel' in data) || (data.boundDeviceLabel is string && data.boundDeviceLabel.size() <= 80))
+        && (!('boundAt' in data) || (data.boundAt is number && data.boundAt >= 0))
+        && (!('lastActivityAt' in data) || (data.lastActivityAt is number && data.lastActivityAt >= 0))
+        && (!('lastDeviceChangeAt' in data) || (data.lastDeviceChangeAt is number && data.lastDeviceChangeAt >= 0))
+        && (!('deviceChangeCount' in data) || (data.deviceChangeCount is number && data.deviceChangeCount >= 0))
+        && (!('sessionVersion' in data) || (data.sessionVersion is number && data.sessionVersion >= 0))
+        && (!('suspendedAt' in data) || (data.suspendedAt is number && data.suspendedAt >= 0))
+        && (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 200))
+        && (!('migratedAutoBound' in data) || data.migratedAutoBound is bool);
     }
 
     function isValidTransaction(data) {
@@ -338,25 +351,65 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(paymentId);
     }
 
-    // 6. keys/{keyCode} — ADMIN full CRUD; authenticated user can lookup single code & redeem UNUSED -> ACTIVE
+    // 6. keys/{keyCode} — One Key = One Account = One Active Device
+    // PRODUCTION HARDENING NOTE (when Cloud Functions v2 are deployed on Blaze plan):
+    // Replace the non-admin `allow get`/`allow update` branches below with `isAdmin() || existing().redeemedByUid == request.auth.uid` (get only) and `allow update: if isAdmin()`.
     match /keys/{keyCode} {
-      allow get: if isSignedIn() && keyCode.size() >= 4 && keyCode.size() <= 64;
+      allow get: if isSignedIn() && keyCode.size() >= 4 && keyCode.size() <= 64 && (
+        isAdmin()
+        || resource == null
+        || existing().status == 'UNUSED'
+        || existing().redeemedByUid == request.auth.uid
+      );
       allow list: if isAdmin() || (isSignedIn() && existing().redeemedByUid == request.auth.uid);
       allow create, delete: if isAdmin() && isValidKey(incoming());
       allow update: if isValidKey(incoming()) && (
         isAdmin() || (
           isSignedIn()
-          && existing().status == 'UNUSED'
-          && incoming().status == 'ACTIVE'
           && incoming().keyCode == existing().keyCode
           && incoming().durationDays == existing().durationDays
           && incoming().createdAt == existing().createdAt
-          && incoming().redeemedByUid == request.auth.uid
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'redeemedByUid', 'redeemedByEmail', 'redeemedAt', 'expiresAt'
-          ])
+          && (
+            // Branch A: One-time activation UNUSED -> ACTIVE bound to caller UID + first device hash
+            (
+              existing().status == 'UNUSED'
+              && incoming().status == 'ACTIVE'
+              && incoming().redeemedByUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'redeemedByUid', 'redeemedByEmail', 'redeemedAt', 'expiresAt',
+                'boundDeviceHash', 'boundDeviceLabel', 'boundAt', 'lastActivityAt', 'sessionVersion'
+              ])
+            )
+            // Branch B: One-time lazy auto-bind for legacy ACTIVE keys without a device hash yet
+            || (
+              existing().status == 'ACTIVE'
+              && existing().redeemedByUid == request.auth.uid
+              && (!('boundDeviceHash' in existing()) || existing().boundDeviceHash == '')
+              && incoming().status == 'ACTIVE'
+              && incoming().redeemedByUid == existing().redeemedByUid
+              && incoming().expiresAt == existing().expiresAt
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'boundDeviceHash', 'boundDeviceLabel', 'boundAt', 'lastActivityAt', 'sessionVersion', 'migratedAutoBound'
+              ])
+            )
+            // Branch C: Owner heartbeat ONLY when device hash matches the already-bound device
+            || (
+              existing().status == 'ACTIVE'
+              && existing().redeemedByUid == request.auth.uid
+              && existing().boundDeviceHash is string && existing().boundDeviceHash.size() >= 32
+              && incoming().boundDeviceHash == existing().boundDeviceHash
+              && incoming().status == existing().status
+              && incoming().expiresAt == existing().expiresAt
+              && incoming().diff(existing()).affectedKeys().hasOnly(['lastActivityAt', 'boundDeviceLabel'])
+            )
+          )
         )
       );
+    }
+
+    // 6b. keyDeviceOtps/{challengeId} — strictly backend-only (Cloud Functions Admin SDK)
+    match /keyDeviceOtps/{challengeId} {
+      allow read, write: if false;
     }
 
     // 7. transactions/{txId} — users read own; users may only record PLAN_BUY (<0) or KEY_REDEEM (0)

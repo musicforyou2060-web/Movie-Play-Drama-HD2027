@@ -28,6 +28,7 @@ interface PlayerViewProps {
   serverNowMs: number;
   deviceBlocked?: boolean;
   boundDeviceLabel?: string;
+  keyBlockedReason?: string;
   onSelectFolder: (folder: DramaFolder) => void;
   onGoToPlans: () => void;
   onGoToRedeem: () => void;
@@ -43,6 +44,7 @@ export function PlayerView({
   serverNowMs,
   deviceBlocked = false,
   boundDeviceLabel = '',
+  keyBlockedReason = '',
   onSelectFolder,
   onGoToPlans,
   onGoToRedeem,
@@ -107,7 +109,8 @@ export function PlayerView({
 
   const timer = formatCountdownKm(currentUser.expiresAt, serverNowMs);
   const maintenanceLocked = settings.maintenanceMode && !isAdmin;
-  const isAccessAllowed = isAdmin || (timer.active && !currentUser.banned && !deviceBlocked);
+  const isAccessAllowed =
+    isAdmin || (timer.active && !currentUser.banned && !deviceBlocked && !keyBlockedReason);
 
   const currentEpisode = activeFolder.episodes[episodeIndex] || activeFolder.episodes[0];
   const videoEmbedUrl = currentEpisode?.driveFileId
@@ -245,6 +248,8 @@ export function PlayerView({
                   <h3 className="text-xl font-bold text-[#F4F1EA]">
                     {currentUser.banned
                       ? 'គណនីរបស់អ្នកត្រូវបានផ្អាកបណ្ដោះអាសន្ន'
+                      : keyBlockedReason
+                      ? 'License Key របស់អ្នកត្រូវបានផ្អាក ឬដកហូត'
                       : deviceBlocked
                       ? 'គណនីនេះភ្ជាប់ជាមួយឧបករណ៍ផ្សេង'
                       : 'ម៉ោងទស្សនារបស់អ្នកបានផុតកំណត់'}
@@ -252,11 +257,13 @@ export function PlayerView({
                   <p className="text-sm text-[#9A9890]">
                     {currentUser.banned
                       ? 'សូមទាក់ទងអ្នកគ្រប់គ្រងប្រព័ន្ធដើម្បីបើកគណនីឡើងវិញ។'
+                      : keyBlockedReason
+                      ? keyBlockedReason
                       : deviceBlocked
                       ? `គណនីត្រូវបានចងភ្ជាប់ជាមួយ ${boundDeviceLabel || 'ឧបករណ៍ផ្សេង'}។ សូមទាក់ទង Admin ដើម្បី Reset Device Binding។`
                       : 'សូមទិញកញ្ចប់សមាជិកភាពពីកាបូបលុយ ឬបញ្ចូល Key ដើម្បីដោះសោទស្សនារឿងភាគភ្លាមៗ។'}
                   </p>
-                  {!currentUser.banned && !deviceBlocked && (
+                  {!currentUser.banned && !deviceBlocked && !keyBlockedReason && (
                     <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                       <button
                         type="button"

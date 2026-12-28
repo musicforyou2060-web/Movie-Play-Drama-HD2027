@@ -18,6 +18,7 @@ import {
   getFirestore,
   type Firestore,
 } from 'firebase/firestore';
+import { getFunctions, type Functions } from 'firebase/functions';
 
 interface ResolvedFirebaseConfig {
   apiKey: string;
@@ -78,6 +79,7 @@ export const activeDatabaseId = resolvedConfig.firestoreDatabaseId || '(default)
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
+let functionsInstance: Functions | null = null;
 
 if (isFirebaseConfigured) {
   appInstance = getApps().length ? getApps()[0] : initializeApp(resolvedConfig);
@@ -89,6 +91,7 @@ if (isFirebaseConfigured) {
   dbInstance = resolvedConfig.firestoreDatabaseId
     ? getFirestore(appInstance, resolvedConfig.firestoreDatabaseId)
     : getFirestore(appInstance);
+  functionsInstance = getFunctions(appInstance);
 
   // Initialize Firebase App Check when reCAPTCHA v3 site key is configured
   const appCheckSiteKey = (import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY || '').trim();
@@ -120,6 +123,9 @@ if (isFirebaseConfigured) {
 export const app = appInstance;
 export const auth = authInstance;
 export const db = dbInstance;
+export const functions = functionsInstance;
+export const USE_FUNCTIONS_KEY_BACKEND =
+  String(import.meta.env.VITE_USE_FUNCTIONS_KEY_BACKEND || '').toLowerCase() === 'true';
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -267,4 +273,111 @@ export async function fetchPurchaseNonce(payload: {
     throw new Error('មិនអាចបង្កើតសំណើទិញដែលមានសុវត្ថិភាពបានទេ។');
   }
   return (await res.json()) as ServerPurchaseNonce;
+}
+
+export async function checkLicenseRateLimit(
+  action: 'activate' | 'validate',
+  uid: string
+): Promise<{ ok: boolean; serverTimeMs: number }> {
+  try {
+    const res = await fetch('/api/license/rate-check', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'KhmerDramaVault',
+      },
+      body: JSON.stringify({ action, uid }),
+    });
+    if (res.status === 429) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(
+        data.error || 'អ្នកបានព្យាយាមច្រើនដងពេក។ សូមរង់ចាំបន្តិចមុនព្យាយាមម្តងទៀត។'
+      );
+    }
+    if (res.ok) {
+      const data = await res.json();
+      return { ok: true, serverTimeMs: Number(data.serverTimeMs || Date.now()) };
+    }
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('ព្យាយាម') || err.message.includes('Too many'))) {
+      throw err;
+    }
+  }
+  return { ok: true, serverTimeMs: Date.now() };
+}
+
+export interface OtpRequestResult {
+  challengeId: string;
+  expiresAt: number;
+  nextResendAt: number;
+  provider: 'resend' | 'smtp';
+  deviceLabel: string;
+  serverTimeMs: number;
+}
+
+export async function requestLicenseOtpEmail(payload: {
+  uid: string;
+  email: string;
+  keyCode: string;
+  lastDeviceChangeAt?: number;
+}): Promise<OtpRequestResult> {
+  const res = await fetch('/api/license/otp/request', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'KhmerDramaVault',
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || 'មិនអាចផ្ញើលេខកូដ OTP តាមអ៊ីមែលបានទេ។') as Error & {
+      code?: string;
+      status?: number;
+      nextEligibleAt?: number;
+    };
+    err.code = data.code;
+    err.status = res.status;
+    err.nextEligibleAt = data.nextEligibleAt;
+    throw err;
+  }
+  return data as OtpRequestResult;
+}
+
+export interface OtpVerifyResult {
+  ok: boolean;
+  changeGrantToken: string;
+  deviceTokenHash: string;
+  deviceLabel: string;
+  serverTimeMs: number;
+}
+
+export async function verifyLicenseOtpEmail(payload: {
+  challengeId: string;
+  uid: string;
+  keyCode: string;
+  otp: string;
+}): Promise<OtpVerifyResult> {
+  const res = await fetch('/api/license/otp/verify', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'KhmerDramaVault',
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || 'លេខកូដ OTP មិនត្រឹមត្រូវ ឬបានផុតកំណត់។') as Error & {
+      attemptsLeft?: number;
+      status?: number;
+    };
+    err.attemptsLeft = data.attemptsLeft;
+    err.status = res.status;
+    throw err;
+  }
+  return data as OtpVerifyResult;
 }

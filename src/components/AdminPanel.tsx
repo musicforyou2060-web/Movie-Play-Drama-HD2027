@@ -63,6 +63,11 @@ interface AdminPanelProps {
   onRejectPayment: (payment: PaymentSubmission) => Promise<void>;
   onGenerateKey: (planName: string, durationDays: number) => Promise<LicenseKey>;
   onRevokeKey: (keyCode: string) => Promise<void>;
+  onUpdateKeyStatus: (
+    keyCode: string,
+    status: 'ACTIVE' | 'SUSPENDED' | 'REVOKED'
+  ) => Promise<void>;
+  onResetKeyDevice: (keyCode: string, clearCooldown?: boolean) => Promise<void>;
   onUpdateUser: (
     uid: string,
     patch: {
@@ -99,6 +104,8 @@ export function AdminPanel({
   onRejectPayment,
   onGenerateKey,
   onRevokeKey,
+  onUpdateKeyStatus,
+  onResetKeyDevice,
   onUpdateUser,
   onResetDeviceBinding,
   onSaveSettings,
@@ -955,13 +962,15 @@ export function AdminPanel({
           </div>
 
           <div className="bg-[#111318] border border-white/10 rounded-xl overflow-x-auto">
-            <table className="w-full text-left text-sm min-w-[680px]">
+            <table className="w-full text-left text-sm min-w-[960px]">
               <thead className="border-b border-white/10 text-xs text-[#9A9890]">
                 <tr>
                   <th className="py-3 px-4 font-medium">License Key</th>
-                  <th className="py-3 px-4 font-medium">កញ្ចប់</th>
-                  <th className="py-3 px-4 font-medium">ស្ថានភាព</th>
-                  <th className="py-3 px-4 font-medium">អ្នកប្រើ</th>
+                  <th className="py-3 px-3 font-medium">កញ្ចប់</th>
+                  <th className="py-3 px-3 font-medium">ស្ថានភាព</th>
+                  <th className="py-3 px-3 font-medium">អ្នកប្រើ</th>
+                  <th className="py-3 px-3 font-medium">Device &amp; 30d Policy</th>
+                  <th className="py-3 px-3 font-medium">កាលបរិច្ឆេទ</th>
                   <th className="py-3 px-4 font-medium text-right">សកម្មភាព</th>
                 </tr>
               </thead>
@@ -973,52 +982,124 @@ export function AdminPanel({
                       k.status === 'ACTIVE' && k.expiresAt && k.expiresAt < serverNowMs
                         ? 'EXPIRED'
                         : k.status;
+                    const nextChangeAt = k.lastDeviceChangeAt
+                      ? k.lastDeviceChangeAt + 30 * 24 * 60 * 60 * 1000
+                      : 0;
+                    const inCooldown = nextChangeAt > serverNowMs;
+                    const deviceBadge = !k.boundDeviceHash
+                      ? k.status === 'ACTIVE'
+                        ? { label: 'LEGACY', cls: 'bg-amber-500/15 border-amber-500/30 text-amber-300' }
+                        : { label: 'UNBOUND', cls: 'bg-white/5 border-white/15 text-[#9A9890]' }
+                      : { label: 'BOUND', cls: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' };
+
                     return (
-                      <tr key={k.keyCode} className="hover:bg-white/[0.02]">
-                        <td className="py-3 px-4 font-mono text-xs text-[#F4F1EA]">{k.keyCode}</td>
-                        <td className="py-3 px-4 text-xs text-[#9A9890] tabular-nums">
-                          {k.planName} ({k.durationDays} ថ្ងៃ)
+                      <tr key={k.keyCode} className="hover:bg-white/[0.02] align-top">
+                        <td className="py-3 px-4 font-mono text-xs text-[#F4F1EA] whitespace-nowrap">
+                          {k.keyCode}
                         </td>
-                        <td className="py-3 px-4 text-xs">
+                        <td className="py-3 px-3 text-xs text-[#9A9890] tabular-nums whitespace-nowrap">
+                          {k.planName} ({k.durationDays}d)
+                        </td>
+                        <td className="py-3 px-3 text-xs whitespace-nowrap">
                           <span
-                            className={
+                            className={`px-2 py-0.5 rounded border font-mono text-[10px] font-semibold ${
                               effectiveStatus === 'ACTIVE'
-                                ? 'text-emerald-400'
+                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                                 : effectiveStatus === 'UNUSED'
-                                ? 'text-[#D4A24C]'
-                                : 'text-red-300'
-                            }
+                                ? 'bg-[#D4A24C]/15 border-[#D4A24C]/35 text-[#D4A24C]'
+                                : effectiveStatus === 'SUSPENDED'
+                                ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                : 'bg-red-500/15 border-red-500/30 text-red-300'
+                            }`}
                           >
                             {effectiveStatus}
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-xs text-[#9A9890]">
+                        <td className="py-3 px-3 text-xs text-[#9A9890] max-w-[170px] truncate">
                           {k.redeemedByEmail || k.issuedToEmail || '—'}
                         </td>
-                        <td className="py-3 px-4 text-right space-x-2">
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(k.keyCode)}
-                            className="px-2.5 py-1.5 rounded-md bg-[#171A21] border border-white/10 text-xs text-[#F4F1EA]"
-                          >
-                            {copiedKey === k.keyCode ? 'បានចម្លង' : 'Copy'}
-                          </button>
-                          {k.status !== 'REVOKED' && (
+                        <td className="py-3 px-3 text-xs space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`px-1.5 py-0.5 rounded border font-mono text-[9px] ${deviceBadge.cls}`}>
+                              {deviceBadge.label}
+                            </span>
+                            {k.boundDeviceLabel && (
+                              <span className="text-[#F4F1EA] truncate max-w-[160px]" title={k.boundDeviceLabel}>
+                                {k.boundDeviceLabel}
+                              </span>
+                            )}
+                          </div>
+                          {inCooldown && (
+                            <p className="text-[10px] text-amber-300 tabular-nums">
+                              ប្តូរបាន: {formatDateKm(nextChangeAt)}
+                            </p>
+                          )}
+                          {k.deviceChangeCount ? (
+                            <p className="text-[10px] text-[#9A9890] tabular-nums">
+                              បានប្តូរ: {k.deviceChangeCount} ដង
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="py-3 px-3 text-[11px] text-[#9A9890] space-y-0.5 tabular-nums whitespace-nowrap">
+                          <p>បើក: {k.redeemedAt ? formatDateKm(k.redeemedAt) : '—'}</p>
+                          <p>ផុត: {k.expiresAt ? formatDateKm(k.expiresAt) : '—'}</p>
+                          <p>សកម្ម: {k.lastActivityAt ? formatDateKm(k.lastActivityAt) : '—'}</p>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => onRevokeKey(k.keyCode)}
-                              className="px-2.5 py-1.5 rounded-md bg-red-500/15 border border-red-500/30 text-xs text-red-200"
+                              onClick={() => handleCopy(k.keyCode)}
+                              className="px-2 py-1 rounded-md bg-[#171A21] border border-white/10 text-[11px] text-[#F4F1EA]"
                             >
-                              Revoke
+                              {copiedKey === k.keyCode ? 'បានចម្លង' : 'Copy'}
                             </button>
-                          )}
+                            {k.status === 'ACTIVE' && (
+                              <button
+                                type="button"
+                                onClick={() => onUpdateKeyStatus(k.keyCode, 'SUSPENDED')}
+                                className="px-2 py-1 rounded-md bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-200"
+                              >
+                                Suspend
+                              </button>
+                            )}
+                            {k.status === 'SUSPENDED' && (
+                              <button
+                                type="button"
+                                onClick={() => onUpdateKeyStatus(k.keyCode, 'ACTIVE')}
+                                className="px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-200"
+                              >
+                                Activate
+                              </button>
+                            )}
+                            {(k.boundDeviceHash || inCooldown) && (
+                              <button
+                                type="button"
+                                onClick={() => onResetKeyDevice(k.keyCode, inCooldown)}
+                                title={inCooldown ? 'Reset Device & លុប 30d cooldown' : 'Reset Device Binding'}
+                                className="px-2 py-1 rounded-md bg-[#171A21] border border-[#D4A24C]/40 text-[11px] text-[#D4A24C] inline-flex items-center gap-1"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Reset Device</span>
+                              </button>
+                            )}
+                            {k.status !== 'REVOKED' && (
+                              <button
+                                type="button"
+                                onClick={() => onRevokeKey(k.keyCode)}
+                                className="px-2 py-1 rounded-md bg-red-500/15 border border-red-500/30 text-[11px] text-red-200"
+                              >
+                                Revoke
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
                   })}
                 {vault.keys.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="py-8 text-center text-xs text-[#9A9890]">
+                    <td colSpan={7} className="py-8 text-center text-xs text-[#9A9890]">
                       មិនទាន់មាន License Key ទេ។
                     </td>
                   </tr>

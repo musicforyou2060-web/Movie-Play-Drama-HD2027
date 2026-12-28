@@ -72,6 +72,7 @@ import {
 } from './lib/driveUtils';
 import { DEFAULT_APP_SETTINGS, HERO_BANNER_IMAGE } from './lib/defaults';
 import {
+  DEVICE_CHANGE_COOLDOWN_MS,
   approvePaymentTx,
   bindOrValidateDeviceSession,
   buyPlanWithWalletTx,
@@ -82,12 +83,15 @@ import {
   redeemKeyTx,
   rejectPaymentTx,
   resetDeviceBindingAdmin,
+  resetKeyDeviceBindingAdmin,
   revokeKeyDoc,
   saveFolderDoc,
   savePlanDoc,
   saveSettingsDoc,
   submitPaymentDoc,
+  updateKeyStatusAdmin,
   updateUserAdminTx,
+  validateUserActiveKeyAndDevice,
 } from './lib/vaultService';
 import { PosterImage } from './components/PosterImage';
 import { PlayerView } from './components/PlayerView';
@@ -98,6 +102,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { AdminAccessGate } from './components/AdminAccessGate';
 import { AuthGateModal } from './components/AuthGateModal';
 import { DeviceBlockedScreen } from './components/DeviceBlockedScreen';
+import { DeviceChangeOtpModal } from './components/DeviceChangeOtpModal';
 
 type ToastState = { message: string; tone: 'info' | 'success' | 'error' } | null;
 
@@ -148,15 +153,22 @@ export default function App() {
   const [toast, setToast] = useState<ToastState>(null);
   const [refreshingRole, setRefreshingRole] = useState(false);
 
-  // One-device binding & atomic purchase concurrency lock
+  // One-device binding, active License Key security & atomic purchase lock
   const [deviceBindingState, setDeviceBindingState] = useState<DeviceBindingState>('CHECKING');
   const [boundDeviceLabel, setBoundDeviceLabel] = useState('');
   const [boundDeviceAt, setBoundDeviceAt] = useState(0);
+  const [currentDeviceLabel, setCurrentDeviceLabel] = useState('');
+  const [ownedKeys, setOwnedKeys] = useState<LicenseKey[]>([]);
+  const [activeLicenseKey, setActiveLicenseKey] = useState<LicenseKey | null>(null);
+  const [nextDeviceChangeAt, setNextDeviceChangeAt] = useState(0);
+  const [keyBlockedReason, setKeyBlockedReason] = useState('');
+  const [otpModalOpen, setOtpModalOpen] = useState(false);
   const [recheckingDevice, setRecheckingDevice] = useState(false);
   const [purchasingPlanId, setPurchasingPlanId] = useState<string | null>(null);
   const purchasingRef = useRef(false);
   const lastBoundCheckKeyRef = useRef('');
   const deviceCheckInFlightRef = useRef(false);
+  const lastKeyValidationSigRef = useRef('');
 
   // Auto-save UI preferences locally
   useEffect(() => {
@@ -384,6 +396,19 @@ export default function App() {
       )
     );
 
+    // Live listener for current user's redeemed License Keys (One Key = One Account = One Device)
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'keys'), where('redeemedByUid', '==', uid), limit(20)),
+        (snap) => {
+          setOwnedKeys(snap.docs.map((d) => d.data() as LicenseKey));
+        },
+        () => {
+          // Ignore transient permission errors during sign-out
+        }
+      )
+    );
+
     // Admin-only collections
     if (isAdmin) {
       unsubs.push(
@@ -510,11 +535,96 @@ export default function App() {
     return () => unsub();
   }, [authReady, currentProfile?.uid, currentProfile?.role, currentProfile?.sessionVersion, verifyDeviceBinding]);
 
+  // Real-time License Key + device binding validation (auto-binds legacy ACTIVE keys on next use)
+  useEffect(() => {
+    if (!currentProfile || isAdmin) {
+      setActiveLicenseKey(null);
+      setNextDeviceChangeAt(0);
+      setKeyBlockedReason('');
+      return;
+    }
+    if (!ownedKeys.length) {
+      setActiveLicenseKey(null);
+      setNextDeviceChangeAt(0);
+      setKeyBlockedReason('');
+      return;
+    }
+
+    const sig = ownedKeys
+      .map(
+        (k) =>
+          `${k.keyCode}:${k.status}:${k.boundDeviceHash || ''}:${k.lastDeviceChangeAt || 0}:${k.sessionVersion || 0}:${k.expiresAt || 0}`
+      )
+      .sort()
+      .join('|');
+    if (lastKeyValidationSigRef.current === sig) return;
+    lastKeyValidationSigRef.current = sig;
+
+    let cancelled = false;
+    validateUserActiveKeyAndDevice(currentProfile, ownedKeys)
+      .then((res) => {
+        if (cancelled) return;
+        setActiveLicenseKey(res.activeKey);
+        setNextDeviceChangeAt(
+          res.nextDeviceChangeAt ||
+            (res.activeKey?.lastDeviceChangeAt
+              ? res.activeKey.lastDeviceChangeAt + DEVICE_CHANGE_COOLDOWN_MS
+              : 0)
+        );
+        if (res.boundDeviceLabel && !currentDeviceLabel) {
+          setCurrentDeviceLabel(res.boundDeviceLabel);
+        }
+        if (res.state === 'DEVICE_MISMATCH') {
+          setDeviceBindingState('BLOCKED_OTHER_DEVICE');
+          setBoundDeviceLabel(res.boundDeviceLabel || 'ឧបករណ៍ផ្សេង');
+          setBoundDeviceAt(res.boundAt || 0);
+          setKeyBlockedReason('');
+        } else if (res.state === 'KEY_SUSPENDED') {
+          setKeyBlockedReason(
+            `License Key (${res.activeKey?.keyCode || ''}) ត្រូវបានផ្អាកបណ្ដោះអាសន្ន។ សូមទាក់ទង Admin។`
+          );
+        } else if (res.state === 'KEY_REVOKED') {
+          setKeyBlockedReason(
+            `License Key (${res.activeKey?.keyCode || ''}) ត្រូវបានដកហូត (REVOKED)។`
+          );
+        } else {
+          setKeyBlockedReason('');
+          if (res.state === 'VALID_AUTO_BOUND') {
+            notify(`Key ${res.activeKey?.keyCode} ត្រូវបានភ្ជាប់ជាមួយឧបករណ៍នេះដោយស្វ័យប្រវត្តិ។`, 'info');
+          }
+        }
+      })
+      .catch(() => {
+        // Non-blocking fallback when offline or rate-limited
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentProfile?.uid, isAdmin, ownedKeys, currentDeviceLabel, notify]);
+
   const handleRecheckDevice = async () => {
     if (!currentProfile) return;
     setRecheckingDevice(true);
     try {
+      lastKeyValidationSigRef.current = '';
       await verifyDeviceBinding(currentProfile, true);
+      if (ownedKeys.length && !isAdmin) {
+        const res = await validateUserActiveKeyAndDevice(currentProfile, ownedKeys);
+        setActiveLicenseKey(res.activeKey);
+        setNextDeviceChangeAt(res.nextDeviceChangeAt);
+        if (res.state === 'DEVICE_MISMATCH') {
+          setDeviceBindingState('BLOCKED_OTHER_DEVICE');
+          setBoundDeviceLabel(res.boundDeviceLabel || 'ឧបករណ៍ផ្សេង');
+          setBoundDeviceAt(res.boundAt || 0);
+        } else if (res.state === 'KEY_SUSPENDED' || res.state === 'KEY_REVOKED') {
+          setKeyBlockedReason(
+            `License Key (${res.activeKey?.keyCode || ''}) ស្ថិតក្នុងស្ថានភាព ${res.state === 'KEY_SUSPENDED' ? 'SUSPENDED' : 'REVOKED'}។`
+          );
+        } else {
+          setKeyBlockedReason('');
+        }
+      }
     } finally {
       setRecheckingDevice(false);
     }
@@ -634,10 +744,17 @@ export default function App() {
     if (!auth) return;
     await signOut(auth);
     lastBoundCheckKeyRef.current = '';
+    lastKeyValidationSigRef.current = '';
     setCurrentProfile(null);
     setDeviceBindingState('CHECKING');
     setBoundDeviceLabel('');
     setBoundDeviceAt(0);
+    setCurrentDeviceLabel('');
+    setOwnedKeys([]);
+    setActiveLicenseKey(null);
+    setNextDeviceChangeAt(0);
+    setKeyBlockedReason('');
+    setOtpModalOpen(false);
     setActiveTab('home');
     setVault((prev) => ({
       ...prev,
@@ -739,7 +856,14 @@ export default function App() {
     if (!user) return;
     try {
       const res = await redeemKeyTx(user, rawCode);
-      notify(`បើកដំណើរការ ${res.keyCode} ជោគជ័យ (+${res.durationDays} ថ្ងៃ)។`, 'success');
+      setCurrentDeviceLabel(res.boundDeviceLabel);
+      setBoundDeviceLabel(res.boundDeviceLabel);
+      setDeviceBindingState('BOUND_THIS_DEVICE');
+      lastKeyValidationSigRef.current = '';
+      notify(
+        `បើកដំណើរការ ${res.keyCode} ជោគជ័យ (+${res.durationDays} ថ្ងៃ) · ភ្ជាប់ជាមួយ ${res.boundDeviceLabel}។`,
+        'success'
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'មិនអាចប្រើ Key នេះបានទេ។', 'error');
     }
@@ -847,6 +971,32 @@ export default function App() {
       notify(`បានដកហូត Key ${keyCode}`, 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'ដកហូត Key បរាជ័យ។', 'error');
+    }
+  };
+
+  const handleUpdateKeyStatus = async (
+    keyCode: string,
+    status: 'ACTIVE' | 'SUSPENDED' | 'REVOKED'
+  ) => {
+    if (!isAdmin || !currentProfile) return;
+    try {
+      await updateKeyStatusAdmin(currentProfile.email, keyCode, status);
+      notify(`បានប្តូរស្ថានភាព Key ${keyCode} → ${status}`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'ប្តូរស្ថានភាព Key បរាជ័យ។', 'error');
+    }
+  };
+
+  const handleResetKeyDevice = async (keyCode: string, clearCooldown = false) => {
+    if (!isAdmin || !currentProfile) return;
+    try {
+      await resetKeyDeviceBindingAdmin(currentProfile.email, keyCode, clearCooldown);
+      notify(
+        `បាន Reset Device Binding សម្រាប់ Key ${keyCode}${clearCooldown ? ' (លុប 30d cooldown)' : ''}។`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Reset Device Binding បរាជ័យ។', 'error');
     }
   };
 
@@ -1319,9 +1469,15 @@ export default function App() {
               userEmail={currentProfile.email}
               boundDeviceLabel={boundDeviceLabel}
               boundAt={boundDeviceAt}
+              activeKeyCode={activeLicenseKey?.keyCode || ''}
+              nextDeviceChangeAt={nextDeviceChangeAt}
+              serverNowMs={serverNowMs}
               rechecking={recheckingDevice}
               onRecheck={handleRecheckDevice}
               onLogout={handleLogout}
+              onOpenDeviceChangeOtp={
+                activeLicenseKey ? () => setOtpModalOpen(true) : undefined
+              }
             />
           )}
 
@@ -1337,6 +1493,7 @@ export default function App() {
               serverNowMs={serverNowMs}
               deviceBlocked={!isAdmin && deviceBindingState === 'BLOCKED_OTHER_DEVICE'}
               boundDeviceLabel={boundDeviceLabel}
+              keyBlockedReason={!isAdmin ? keyBlockedReason : ''}
               onSelectFolder={openFolderPlayer}
               onGoToPlans={() => setActiveTab('timer')}
               onGoToRedeem={() => setActiveTab('redeem')}
@@ -1373,6 +1530,11 @@ export default function App() {
               serverNowMs={serverNowMs}
               deviceLabel={boundDeviceLabel}
               deviceBindingState={deviceBindingState}
+              activeKey={activeLicenseKey}
+              nextDeviceChangeAt={nextDeviceChangeAt}
+              onOpenDeviceChangeOtp={
+                activeLicenseKey ? () => setOtpModalOpen(true) : undefined
+              }
               purchasingPlanId={purchasingPlanId}
               onRedeemKey={handleRedeemKey}
               onSubmitPlanPayment={handleSubmitPlanPayment}
@@ -1416,6 +1578,8 @@ export default function App() {
             onRejectPayment={handleRejectPayment}
             onGenerateKey={handleGenerateKey}
             onRevokeKey={handleRevokeKey}
+            onUpdateKeyStatus={handleUpdateKeyStatus}
+            onResetKeyDevice={handleResetKeyDevice}
             onUpdateUser={handleUpdateUser}
             onResetDeviceBinding={handleResetDeviceBinding}
             onSaveSettings={handleSaveSettings}
@@ -1460,6 +1624,22 @@ export default function App() {
         onGoogleLogin={handleGoogleLogin}
         onEmailAuth={handleEmailAuth}
       />
+
+      {currentProfile && (
+        <DeviceChangeOtpModal
+          open={otpModalOpen}
+          onClose={() => setOtpModalOpen(false)}
+          userUid={currentProfile.uid}
+          userEmail={currentProfile.email}
+          activeKey={activeLicenseKey}
+          currentDeviceLabel={currentDeviceLabel || 'Browser · Device'}
+          serverNowMs={serverNowMs}
+          onSuccess={(msg) => {
+            notify(msg, 'success');
+            handleRecheckDevice();
+          }}
+        />
+      )}
 
       {toast && (
         <div className="fixed bottom-20 lg:bottom-6 right-4 left-4 sm:left-auto sm:max-w-sm z-50">

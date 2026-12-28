@@ -8,6 +8,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
+import { httpsCallable } from 'firebase/functions';
 import type { User } from 'firebase/auth';
 import type {
   ActivityLog,
@@ -25,15 +26,21 @@ import type {
 } from '../types/vault';
 import {
   OperationType,
+  USE_FUNCTIONS_KEY_BACKEND,
+  checkLicenseRateLimit,
   db,
   fetchPurchaseNonce,
   fetchServerDeviceSession,
   fetchServerNowMs,
+  functions,
   handleFirestoreError,
+  requestLicenseOtpEmail,
+  verifyLicenseOtpEmail,
 } from './firebase';
 import { createSafeId, generateInviteCode, generateLicenseKey } from './driveUtils';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+export const DEVICE_CHANGE_COOLDOWN_MS = 30 * DAY_MS;
 
 function requireDb() {
   if (!db) {
@@ -252,26 +259,52 @@ export async function rejectPaymentTx(adminEmail: string, paymentId: string): Pr
 }
 
 /**
- * Atomic Key Redemption (Paste & Activate)
- * Note: For maximum production hardening against crafted client timestamps,
- * moving this flow into a callable Cloud Function is recommended.
+ * Atomic License Key Activation — ONE KEY = ONE ACCOUNT = ONE ACTIVE DEVICE
+ * Enforces server-side rate limiting, server-issued HttpOnly device session binding,
+ * and optional Cloud Functions backend when VITE_USE_FUNCTIONS_KEY_BACKEND=true.
  */
 export async function redeemKeyTx(
   user: UserProfile,
   rawCode: string
-): Promise<{ durationDays: number; expiresAt: number; keyCode: string }> {
+): Promise<{ durationDays: number; expiresAt: number; keyCode: string; boundDeviceLabel: string }> {
   const firestore = requireDb();
   const keyCode = rawCode.trim().toUpperCase();
   if (!keyCode || keyCode.length < 4) {
     throw new Error('សូមបញ្ចូល License Key ឱ្យបានត្រឹមត្រូវ។');
   }
-  const serverNow = Math.max(await fetchServerNowMs(), Timestamp.now().toMillis());
+
+  // Server-side sliding-window rate limit check (5/10min per IP & UID)
+  await checkLicenseRateLimit('activate', user.uid);
+
+  // Server-backed device session hash (HttpOnly cookie)
+  const deviceSession = await fetchServerDeviceSession();
+  const serverNow = Math.max(deviceSession.serverTimeMs, Timestamp.now().toMillis());
+  const deviceLabel = deviceSession.deviceLabel.slice(0, 80);
+
+  if (USE_FUNCTIONS_KEY_BACKEND && functions) {
+    const activateFn = httpsCallable<
+      { keyCode: string; deviceTokenHash: string; deviceLabel: string },
+      { keyCode: string; durationDays: number; expiresAt: number; boundDeviceLabel: string }
+    >(functions, 'activateLicenseKey');
+    const resp = await activateFn({
+      keyCode,
+      deviceTokenHash: deviceSession.deviceTokenHash,
+      deviceLabel,
+    });
+    return resp.data;
+  }
+
   const keyRef = doc(firestore, 'keys', keyCode);
   const userRef = doc(firestore, 'users', user.uid);
+  const sessionRef = doc(firestore, 'deviceSessions', user.uid);
 
   try {
     return await runTransaction(firestore, async (tx) => {
-      const [keySnap, userSnap] = await Promise.all([tx.get(keyRef), tx.get(userRef)]);
+      const [keySnap, userSnap, sessionSnap] = await Promise.all([
+        tx.get(keyRef),
+        tx.get(userRef),
+        tx.get(sessionRef),
+      ]);
       if (!keySnap.exists()) {
         throw new Error('រកមិនឃើញ License Key នេះទេ។ សូមពិនិត្យម្តងទៀត។');
       }
@@ -288,12 +321,25 @@ export async function redeemKeyTx(
       if (keyData.status === 'REVOKED') {
         throw new Error('Key នេះត្រូវបានដកហូត (REVOKED)។');
       }
+      if (keyData.status === 'SUSPENDED') {
+        throw new Error('Key នេះត្រូវបានផ្អាកបណ្ដោះអាសន្ន (SUSPENDED)។');
+      }
       if (keyData.status !== 'UNUSED') {
         throw new Error('Key នេះត្រូវបានប្រើរួចហើយ។');
       }
 
+      // Enforce one account = one active device consistency on activation
+      if (
+        sessionSnap.exists() &&
+        (sessionSnap.data() as DeviceSession).deviceTokenHash !== deviceSession.deviceTokenHash
+      ) {
+        const boundLbl = (sessionSnap.data() as DeviceSession).deviceLabel || 'ឧបករណ៍ផ្សេង';
+        throw new Error(`គណនីរបស់អ្នកបានភ្ជាប់ជាមួយឧបករណ៍ផ្សេង (${boundLbl}) រួចហើយ។`);
+      }
+
       const baseMs = Math.max(serverNow, Number(userData.expiresAt || 0));
       const nextExpiresAt = baseMs + Math.max(1, Number(keyData.durationDays)) * DAY_MS;
+      const nextVersion = Math.max(1, Number(keyData.sessionVersion || 0) + 1);
 
       tx.update(keyRef, {
         status: 'ACTIVE',
@@ -301,7 +347,24 @@ export async function redeemKeyTx(
         redeemedByEmail: user.email,
         redeemedAt: serverNow,
         expiresAt: nextExpiresAt,
+        boundDeviceHash: deviceSession.deviceTokenHash,
+        boundDeviceLabel: deviceLabel,
+        boundAt: serverNow,
+        lastActivityAt: serverNow,
+        sessionVersion: nextVersion,
       });
+
+      const prevBoundAt = sessionSnap.exists()
+        ? Number((sessionSnap.data() as DeviceSession).boundAt || serverNow)
+        : serverNow;
+      tx.set(sessionRef, {
+        uid: user.uid,
+        deviceTokenHash: deviceSession.deviceTokenHash,
+        deviceLabel,
+        boundAt: prevBoundAt,
+        lastSeenAt: serverNow,
+        sessionVersion: nextVersion,
+      } satisfies DeviceSession);
 
       tx.update(userRef, {
         expiresAt: nextExpiresAt,
@@ -312,6 +375,10 @@ export async function redeemKeyTx(
             ? userData.membershipStartAt
             : serverNow,
         membershipStatus: 'ACTIVE',
+        boundDeviceHash: deviceSession.deviceTokenHash,
+        boundDeviceLabel: deviceLabel,
+        boundAt: prevBoundAt,
+        sessionVersion: nextVersion,
         lastSeenAt: serverNow,
       });
 
@@ -322,24 +389,327 @@ export async function redeemKeyTx(
         userEmail: user.email,
         kind: 'KEY_REDEEM',
         amountUsd: 0,
-        note: `ប្រើ Key ${keyCode} (+${keyData.durationDays} ថ្ងៃ)`,
+        note: `ប្រើ Key ${keyCode} (+${keyData.durationDays} ថ្ងៃ) · ${deviceLabel}`,
         createdAt: serverNow,
       };
       tx.set(doc(firestore, 'transactions', txId), ledger);
 
-      return { durationDays: keyData.durationDays, expiresAt: nextExpiresAt, keyCode };
+      return {
+        durationDays: keyData.durationDays,
+        expiresAt: nextExpiresAt,
+        keyCode,
+        boundDeviceLabel: deviceLabel,
+      };
     });
   } catch (err) {
     if (
       err instanceof Error &&
       (err.message.startsWith('រកមិនឃើញ') ||
         err.message.startsWith('Key') ||
-        err.message.startsWith('គណនី'))
+        err.message.startsWith('គណនី') ||
+        err.message.startsWith('អ្នកបានព្យាយាម'))
     ) {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, `keys/${keyCode}`);
   }
+}
+
+export type KeyDeviceValidationState =
+  | 'NO_KEY'
+  | 'VALID'
+  | 'VALID_AUTO_BOUND'
+  | 'DEVICE_MISMATCH'
+  | 'KEY_SUSPENDED'
+  | 'KEY_REVOKED'
+  | 'KEY_EXPIRED';
+
+export interface KeyDeviceValidationResult {
+  state: KeyDeviceValidationState;
+  activeKey: LicenseKey | null;
+  boundDeviceLabel: string;
+  boundAt: number;
+  nextDeviceChangeAt: number;
+  deviceTokenHash: string;
+  serverNowMs: number;
+}
+
+/**
+ * Validates the user's most relevant redeemed License Key against the server-backed device session.
+ * Legacy ACTIVE keys without boundDeviceHash are lazily auto-bound on first use (migratedAutoBound: true).
+ */
+export async function validateUserActiveKeyAndDevice(
+  user: UserProfile,
+  ownedKeys: LicenseKey[]
+): Promise<KeyDeviceValidationResult> {
+  const deviceSession = await fetchServerDeviceSession();
+  const serverNow = Math.max(deviceSession.serverTimeMs, Timestamp.now().toMillis());
+  const deviceLabel = deviceSession.deviceLabel.slice(0, 80);
+
+  if (!ownedKeys.length) {
+    return {
+      state: 'NO_KEY',
+      activeKey: null,
+      boundDeviceLabel: '',
+      boundAt: 0,
+      nextDeviceChangeAt: 0,
+      deviceTokenHash: deviceSession.deviceTokenHash,
+      serverNowMs: serverNow,
+    };
+  }
+
+  // Pick the most recent relevant key (prefer ACTIVE, then SUSPENDED, then latest by redeemedAt)
+  const sorted = [...ownedKeys].sort((a, b) => (b.redeemedAt || b.createdAt || 0) - (a.redeemedAt || a.createdAt || 0));
+  const candidate =
+    sorted.find((k) => k.status === 'ACTIVE' && (!k.expiresAt || k.expiresAt > serverNow)) ||
+    sorted.find((k) => k.status === 'SUSPENDED') ||
+    sorted.find((k) => k.status === 'ACTIVE') ||
+    sorted[0];
+
+  if (!candidate) {
+    return {
+      state: 'NO_KEY',
+      activeKey: null,
+      boundDeviceLabel: '',
+      boundAt: 0,
+      nextDeviceChangeAt: 0,
+      deviceTokenHash: deviceSession.deviceTokenHash,
+      serverNowMs: serverNow,
+    };
+  }
+
+  // Rate-limit validation calls gently (30/min per IP & UID)
+  await checkLicenseRateLimit('validate', user.uid).catch(() => {});
+
+  const lastChange = Number(candidate.lastDeviceChangeAt || 0);
+  const nextDeviceChangeAt = lastChange > 0 ? lastChange + DEVICE_CHANGE_COOLDOWN_MS : 0;
+
+  if (USE_FUNCTIONS_KEY_BACKEND && functions) {
+    const validateFn = httpsCallable<
+      { keyCode: string; deviceTokenHash: string; deviceLabel: string },
+      {
+        state: KeyDeviceValidationState;
+        keyCode: string;
+        boundDeviceLabel?: string;
+        boundAt?: number;
+        nextDeviceChangeAt?: number;
+      }
+    >(functions, 'validateKeyAndDevice');
+    const resp = await validateFn({
+      keyCode: candidate.keyCode,
+      deviceTokenHash: deviceSession.deviceTokenHash,
+      deviceLabel,
+    });
+    return {
+      state: resp.data.state,
+      activeKey: candidate,
+      boundDeviceLabel: resp.data.boundDeviceLabel || candidate.boundDeviceLabel || '',
+      boundAt: resp.data.boundAt || candidate.boundAt || 0,
+      nextDeviceChangeAt: resp.data.nextDeviceChangeAt || nextDeviceChangeAt,
+      deviceTokenHash: deviceSession.deviceTokenHash,
+      serverNowMs: serverNow,
+    };
+  }
+
+  if (candidate.status === 'SUSPENDED') {
+    return {
+      state: 'KEY_SUSPENDED',
+      activeKey: candidate,
+      boundDeviceLabel: candidate.boundDeviceLabel || '',
+      boundAt: candidate.boundAt || 0,
+      nextDeviceChangeAt,
+      deviceTokenHash: deviceSession.deviceTokenHash,
+      serverNowMs: serverNow,
+    };
+  }
+
+  if (candidate.status === 'REVOKED') {
+    return {
+      state: 'KEY_REVOKED',
+      activeKey: candidate,
+      boundDeviceLabel: candidate.boundDeviceLabel || '',
+      boundAt: candidate.boundAt || 0,
+      nextDeviceChangeAt,
+      deviceTokenHash: deviceSession.deviceTokenHash,
+      serverNowMs: serverNow,
+    };
+  }
+
+  if (candidate.expiresAt > 0 && candidate.expiresAt <= serverNow) {
+    return {
+      state: 'KEY_EXPIRED',
+      activeKey: candidate,
+      boundDeviceLabel: candidate.boundDeviceLabel || '',
+      boundAt: candidate.boundAt || 0,
+      nextDeviceChangeAt,
+      deviceTokenHash: deviceSession.deviceTokenHash,
+      serverNowMs: serverNow,
+    };
+  }
+
+  const firestore = requireDb();
+  const keyRef = doc(firestore, 'keys', candidate.keyCode);
+
+  // Legacy migration: auto-bind existing ACTIVE key without boundDeviceHash on next use
+  if (!candidate.boundDeviceHash) {
+    try {
+      const boundResult = await runTransaction(firestore, async (tx) => {
+        const snap = await tx.get(keyRef);
+        if (!snap.exists()) return { state: 'NO_KEY' as const, label: '', boundAt: 0 };
+        const latest = snap.data() as LicenseKey;
+        if (!latest.boundDeviceHash) {
+          tx.update(keyRef, {
+            boundDeviceHash: deviceSession.deviceTokenHash,
+            boundDeviceLabel: deviceLabel,
+            boundAt: serverNow,
+            lastActivityAt: serverNow,
+            sessionVersion: Math.max(1, Number(latest.sessionVersion || 0) + 1),
+            migratedAutoBound: true,
+          });
+          return { state: 'VALID_AUTO_BOUND' as const, label: deviceLabel, boundAt: serverNow };
+        }
+        if (latest.boundDeviceHash === deviceSession.deviceTokenHash) {
+          tx.update(keyRef, { lastActivityAt: serverNow, boundDeviceLabel: deviceLabel });
+          return {
+            state: 'VALID' as const,
+            label: deviceLabel,
+            boundAt: Number(latest.boundAt || serverNow),
+          };
+        }
+        return {
+          state: 'DEVICE_MISMATCH' as const,
+          label: latest.boundDeviceLabel || 'ឧបករណ៍ផ្សេង',
+          boundAt: Number(latest.boundAt || 0),
+        };
+      });
+
+      return {
+        state: boundResult.state,
+        activeKey: {
+          ...candidate,
+          boundDeviceHash:
+            boundResult.state === 'DEVICE_MISMATCH'
+              ? candidate.boundDeviceHash
+              : deviceSession.deviceTokenHash,
+          boundDeviceLabel: boundResult.label,
+          boundAt: boundResult.boundAt,
+          migratedAutoBound: boundResult.state === 'VALID_AUTO_BOUND' ? true : candidate.migratedAutoBound,
+        },
+        boundDeviceLabel: boundResult.label,
+        boundAt: boundResult.boundAt,
+        nextDeviceChangeAt,
+        deviceTokenHash: deviceSession.deviceTokenHash,
+        serverNowMs: serverNow,
+      };
+    } catch {
+      return {
+        state: 'VALID',
+        activeKey: candidate,
+        boundDeviceLabel: deviceLabel,
+        boundAt: serverNow,
+        nextDeviceChangeAt,
+        deviceTokenHash: deviceSession.deviceTokenHash,
+        serverNowMs: serverNow,
+      };
+    }
+  }
+
+  // Already bound to a different device -> reject!
+  if (candidate.boundDeviceHash !== deviceSession.deviceTokenHash) {
+    return {
+      state: 'DEVICE_MISMATCH',
+      activeKey: candidate,
+      boundDeviceLabel: candidate.boundDeviceLabel || 'ឧបករណ៍ផ្សេង',
+      boundAt: Number(candidate.boundAt || 0),
+      nextDeviceChangeAt,
+      deviceTokenHash: deviceSession.deviceTokenHash,
+      serverNowMs: serverNow,
+    };
+  }
+
+  // Matching device -> gentle heartbeat update (throttle writes to > 2 minutes)
+  if (!candidate.lastActivityAt || serverNow - candidate.lastActivityAt > 120_000) {
+    updateDoc(keyRef, { lastActivityAt: serverNow, boundDeviceLabel: deviceLabel }).catch(() => {});
+  }
+
+  return {
+    state: 'VALID',
+    activeKey: candidate,
+    boundDeviceLabel: deviceLabel,
+    boundAt: Number(candidate.boundAt || serverNow),
+    nextDeviceChangeAt,
+    deviceTokenHash: deviceSession.deviceTokenHash,
+    serverNowMs: serverNow,
+  };
+}
+
+/**
+ * Step 1: Request Email OTP for rolling 30-day License Key device change.
+ */
+export async function requestDeviceChangeOtpAction(payload: {
+  uid: string;
+  email: string;
+  keyCode: string;
+  lastDeviceChangeAt?: number;
+}): Promise<{
+  challengeId: string;
+  expiresAt: number;
+  nextResendAt: number;
+  provider: string;
+  deviceLabel: string;
+}> {
+  if (USE_FUNCTIONS_KEY_BACKEND && functions) {
+    const dev = await fetchServerDeviceSession();
+    const fn = httpsCallable<
+      { keyCode: string; deviceTokenHash: string; deviceLabel: string },
+      { challengeId: string; expiresAt: number; provider: string; nextResendAt: number }
+    >(functions, 'requestDeviceChangeOtp');
+    const resp = await fn({
+      keyCode: payload.keyCode.trim().toUpperCase(),
+      deviceTokenHash: dev.deviceTokenHash,
+      deviceLabel: dev.deviceLabel,
+    });
+    return { ...resp.data, deviceLabel: dev.deviceLabel };
+  }
+
+  return requestLicenseOtpEmail(payload);
+}
+
+/**
+ * Step 2: Verify Email OTP and atomically transfer bound device on the License Key.
+ * Note: Client-direct Firestore rules intentionally block non-admin boundDeviceHash swaps.
+ * Full automated transfer activates when Cloud Functions v2 are deployed (VITE_USE_FUNCTIONS_KEY_BACKEND=true).
+ */
+export async function verifyAndChangeKeyDeviceWithOtp(payload: {
+  challengeId: string;
+  uid: string;
+  keyCode: string;
+  otp: string;
+}): Promise<{ ok: boolean; boundDeviceLabel: string; nextDeviceChangeAt: number }> {
+  if (USE_FUNCTIONS_KEY_BACKEND && functions) {
+    const dev = await fetchServerDeviceSession();
+    const fn = httpsCallable<
+      { challengeId: string; keyCode: string; otp: string; deviceTokenHash: string },
+      { ok: boolean; boundDeviceLabel: string; nextDeviceChangeAt: number }
+    >(functions, 'verifyDeviceChangeOtp');
+    const resp = await fn({
+      challengeId: payload.challengeId,
+      keyCode: payload.keyCode.trim().toUpperCase(),
+      otp: payload.otp.trim(),
+      deviceTokenHash: dev.deviceTokenHash,
+    });
+    return resp.data;
+  }
+
+  const verified = await verifyLicenseOtpEmail(payload);
+  // Preview/client-only fallback verifies OTP strictly server-side, then requires deployed Cloud Function
+  // to rotate boundDeviceHash because firestore.rules forbids client-side device hash replacement.
+  if (!verified.ok || !verified.changeGrantToken) {
+    throw new Error('ការផ្ទៀងផ្ទាត់ OTP មិនបានសម្រេចទេ។');
+  }
+  throw new Error(
+    'OTP ត្រឹមត្រូវ 100%! ប៉ុន្តែដើម្បីប្ដូរឧបករណ៍ដោយស្វ័យប្រវត្ត និងសុវត្ថិភាពខ្ពស់ សូម Deploy Cloud Functions (VITE_USE_FUNCTIONS_KEY_BACKEND=true) ឬទាក់ទង Admin ដើម្បីចុច Reset Device ជូន។'
+  );
 }
 
 /**
@@ -715,12 +1085,119 @@ export async function createManualKeyDoc(
 }
 
 export async function revokeKeyDoc(adminEmail: string, keyCode: string): Promise<void> {
+  return updateKeyStatusAdmin(adminEmail, keyCode, 'REVOKED', 'Revoked by Admin');
+}
+
+/**
+ * Admin: Change License Key status (ACTIVE / SUSPENDED / REVOKED) with full audit log.
+ */
+export async function updateKeyStatusAdmin(
+  adminEmail: string,
+  keyCode: string,
+  status: 'ACTIVE' | 'SUSPENDED' | 'REVOKED',
+  reason?: string
+): Promise<void> {
+  const normalizedCode = keyCode.trim().toUpperCase();
+  if (USE_FUNCTIONS_KEY_BACKEND && functions) {
+    const fn = httpsCallable<
+      { keyCode: string; status: string; reason?: string },
+      { ok: boolean }
+    >(functions, 'adminManageLicenseKey');
+    await fn({ keyCode: normalizedCode, status, reason });
+    return;
+  }
+
   const firestore = requireDb();
+  const serverNow = Math.max(await fetchServerNowMs(), Timestamp.now().toMillis());
   try {
-    await updateDoc(doc(firestore, 'keys', keyCode), { status: 'REVOKED' });
-    await writeActivityLog(adminEmail, `បានដកហូត Key ${keyCode}`, 'key');
+    const patch: Record<string, unknown> = { status };
+    if (status === 'SUSPENDED') {
+      patch.suspendedAt = serverNow;
+      patch.suspendedReason = (reason || 'ផ្អាកដោយ Admin').slice(0, 200);
+    } else if (status === 'ACTIVE') {
+      patch.suspendedAt = 0;
+      patch.suspendedReason = '';
+    }
+    await updateDoc(doc(firestore, 'keys', normalizedCode), patch);
+    await writeActivityLog(
+      adminEmail,
+      `Admin កំណត់ស្ថានភាព Key ${normalizedCode} → ${status}${reason ? ` (${reason})` : ''}`,
+      'key'
+    );
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `keys/${keyCode}`);
+    handleFirestoreError(err, OperationType.UPDATE, `keys/${normalizedCode}`);
+  }
+}
+
+/**
+ * Admin: Reset / release device binding on a specific License Key (and synced user device session).
+ */
+export async function resetKeyDeviceBindingAdmin(
+  adminEmail: string,
+  keyCode: string,
+  clearCooldown = false
+): Promise<void> {
+  const normalizedCode = keyCode.trim().toUpperCase();
+  if (USE_FUNCTIONS_KEY_BACKEND && functions) {
+    const fn = httpsCallable<{ keyCode: string; clearCooldown: boolean }, { ok: boolean }>(
+      functions,
+      'adminResetKeyDevice'
+    );
+    await fn({ keyCode: normalizedCode, clearCooldown });
+    return;
+  }
+
+  const firestore = requireDb();
+  const serverNow = Math.max(await fetchServerNowMs(), Timestamp.now().toMillis());
+  const keyRef = doc(firestore, 'keys', normalizedCode);
+
+  try {
+    await runTransaction(firestore, async (tx) => {
+      const keySnap = await tx.get(keyRef);
+      if (!keySnap.exists()) throw new Error('រកមិនឃើញ License Key នេះទេ។');
+      const key = keySnap.data() as LicenseKey;
+      const nextVer = Math.max(1, Number(key.sessionVersion || 0) + 1);
+      const patch: Record<string, unknown> = {
+        boundDeviceHash: '',
+        boundDeviceLabel: '',
+        boundAt: 0,
+        sessionVersion: nextVer,
+      };
+      if (clearCooldown) {
+        patch.lastDeviceChangeAt = 0;
+      }
+      tx.update(keyRef, patch);
+
+      if (key.redeemedByUid) {
+        const sessionRef = doc(firestore, 'deviceSessions', key.redeemedByUid);
+        const userRef = doc(firestore, 'users', key.redeemedByUid);
+        const [sessionSnap, userSnap] = await Promise.all([
+          tx.get(sessionRef),
+          tx.get(userRef),
+        ]);
+        if (sessionSnap.exists()) {
+          tx.delete(sessionRef);
+        }
+        if (userSnap.exists()) {
+          tx.update(userRef, {
+            boundDeviceHash: '',
+            boundDeviceLabel: '',
+            boundAt: 0,
+            sessionVersion: nextVer,
+            lastSeenAt: serverNow,
+          });
+        }
+      }
+    });
+
+    await writeActivityLog(
+      adminEmail,
+      `Admin បាន Reset Device សម្រាប់ Key ${normalizedCode}${clearCooldown ? ' (លុប 30-day cooldown)' : ''}`,
+      'device'
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('រកមិនឃើញ')) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `keys/${normalizedCode}`);
   }
 }
 

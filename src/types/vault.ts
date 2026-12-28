@@ -1,5 +1,5 @@
 export type UserRole = 'ADMIN' | 'USER';
-export type KeyStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
+export type KeyStatus = 'UNUSED' | 'ACTIVE' | 'SUSPENDED' | 'EXPIRED' | 'REVOKED';
 export type PaymentStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 export type PaymentType = 'PLAN' | 'TOPUP';
 export type WalletTxKind = 'TOPUP' | 'PLAN_BUY' | 'KEY_REDEEM' | 'ADMIN_ADJUST';
@@ -136,6 +136,32 @@ export interface LicenseKey {
   createdAt: number;
   redeemedAt: number;
   expiresAt: number;
+  // One-key, one-device additive security fields (backward compatible)
+  boundDeviceHash?: string;
+  boundDeviceLabel?: string;
+  boundAt?: number;
+  lastActivityAt?: number;
+  lastDeviceChangeAt?: number;
+  deviceChangeCount?: number;
+  sessionVersion?: number;
+  suspendedAt?: number;
+  suspendedReason?: string;
+  migratedAutoBound?: boolean;
+}
+
+export interface KeyDeviceOtpChallenge {
+  id: string;
+  uid: string;
+  keyCode: string;
+  targetDeviceHash: string;
+  targetDeviceLabel: string;
+  otpSalt?: string;
+  otpHash: string;
+  attempts: number;
+  maxAttempts: number;
+  expiresAt: number;
+  consumed: boolean;
+  createdAt: number;
 }
 
 export interface WalletTransaction {
