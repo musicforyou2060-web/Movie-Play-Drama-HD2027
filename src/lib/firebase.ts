@@ -1,5 +1,12 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+  type Auth,
+} from 'firebase/auth';
 import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/analytics';
 import {
   doc,
@@ -71,6 +78,10 @@ let dbInstance: Firestore | null = null;
 if (isFirebaseConfigured) {
   appInstance = getApps().length ? getApps()[0] : initializeApp(resolvedConfig);
   authInstance = getAuth(appInstance);
+  // Keep user sessions permanently remembered across refreshes & browser restarts
+  setPersistence(authInstance, browserLocalPersistence).catch(() => {
+    // Ignore persistence errors in restricted browser storage contexts
+  });
   dbInstance = resolvedConfig.firestoreDatabaseId
     ? getFirestore(appInstance, resolvedConfig.firestoreDatabaseId)
     : getFirestore(appInstance);
@@ -95,6 +106,18 @@ export const db = dbInstance;
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function setAuthPersistence(remember: boolean): Promise<void> {
+  if (!authInstance) return;
+  try {
+    await setPersistence(
+      authInstance,
+      remember ? browserLocalPersistence : browserSessionPersistence
+    );
+  } catch {
+    // Ignore if browser blocks changing persistence inside an iframe
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',

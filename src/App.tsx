@@ -60,6 +60,7 @@ import {
   googleProvider,
   handleFirestoreError,
   isFirebaseConfigured,
+  setAuthPersistence,
   testConnection,
 } from './lib/firebase';
 import {
@@ -459,7 +460,7 @@ export default function App() {
   };
 
   // --- AUTH HANDLERS ---
-  const handleGoogleLogin = async () => {
+  const handleGoogleLogin = async (rememberMe = true) => {
     if (!auth) {
       setAuthError('Firebase មិនទាន់បានកំណត់រចនាសម្ព័ន្ធទេ។');
       return;
@@ -467,6 +468,7 @@ export default function App() {
     setAuthBusy(true);
     setAuthError('');
     try {
+      await setAuthPersistence(rememberMe);
       await signInWithPopup(auth, googleProvider);
       setAuthModalOpen(false);
       notify('បានចូលគណនី Google ដោយជោគជ័យ។', 'success');
@@ -483,15 +485,17 @@ export default function App() {
     mode: 'signin' | 'signup',
     email: string,
     password: string,
-    displayName: string
-  ) => {
+    displayName: string,
+    rememberMe = true
+  ): Promise<boolean> => {
     if (!auth) {
       setAuthError('Firebase មិនទាន់បានកំណត់រចនាសម្ព័ន្ធទេ។');
-      return;
+      return false;
     }
     setAuthBusy(true);
     setAuthError('');
     try {
+      await setAuthPersistence(rememberMe);
       if (mode === 'signup') {
         const cred = await createUserWithEmailAndPassword(auth, email, password);
         if (displayName) {
@@ -508,12 +512,14 @@ export default function App() {
         notify('បានចូលគណនីដោយជោគជ័យ។', 'success');
       }
       setAuthModalOpen(false);
+      return true;
     } catch (error) {
       setAuthError(
         error instanceof Error
           ? error.message
           : 'អ៊ីមែល ឬពាក្យសម្ងាត់មិនត្រឹមត្រូវ ឬ Email/Password Auth មិនទាន់បើកនៅ Firebase Console។'
       );
+      return false;
     } finally {
       setAuthBusy(false);
     }
