@@ -3,6 +3,13 @@ export type KeyStatus = 'UNUSED' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
 export type PaymentStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 export type PaymentType = 'PLAN' | 'TOPUP';
 export type WalletTxKind = 'TOPUP' | 'PLAN_BUY' | 'KEY_REDEEM' | 'ADMIN_ADJUST';
+export type MembershipStatus = 'NONE' | 'ACTIVE' | 'EXPIRED' | 'SUSPENDED';
+
+export type DeviceBindingState =
+  | 'CHECKING'
+  | 'BOUND_THIS_DEVICE'
+  | 'BLOCKED_OTHER_DEVICE'
+  | 'BYPASS_ADMIN';
 
 export type UserTab = 'home' | 'player' | 'wallet' | 'redeem' | 'invite' | 'timer';
 export type AdminTab =
@@ -65,6 +72,38 @@ export interface UserProfile {
   referredBy: string;
   createdAt: number;
   lastSeenAt: number;
+  // Account-based membership fields (backwards compatible)
+  membershipPlanId?: string;
+  membershipPlanName?: string;
+  membershipStartAt?: number;
+  membershipStatus?: MembershipStatus;
+  // One-device binding summary fields (authoritative lock lives in deviceSessions/{uid})
+  boundDeviceHash?: string;
+  boundDeviceLabel?: string;
+  boundAt?: number;
+  sessionVersion?: number;
+}
+
+export interface DeviceSession {
+  uid: string;
+  deviceTokenHash: string;
+  deviceLabel: string;
+  boundAt: number;
+  lastSeenAt: number;
+  sessionVersion: number;
+}
+
+export interface PurchaseRequestRecord {
+  requestId: string;
+  uid: string;
+  planId: string;
+  planName: string;
+  amountUsd: number;
+  durationDays: number;
+  previousExpiresAt: number;
+  newExpiresAt: number;
+  nonceSig: string;
+  createdAt: number;
 }
 
 export interface PaymentSubmission {
@@ -113,7 +152,7 @@ export interface ActivityLog {
   id: string;
   actorEmail: string;
   action: string;
-  category: 'folder' | 'payment' | 'key' | 'user' | 'settings';
+  category: 'folder' | 'payment' | 'key' | 'user' | 'settings' | 'device';
   createdAt: number;
 }
 
@@ -142,4 +181,5 @@ export interface VaultState {
   keys: LicenseKey[];
   transactions: WalletTransaction[];
   logs: ActivityLog[];
+  deviceSessions: Record<string, DeviceSession>;
 }

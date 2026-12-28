@@ -23,7 +23,7 @@
     },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated user account, RBAC role, wallet balance, anti-tamper expiresAt, ban state, and referral info.",
+      "description": "Authenticated user account, RBAC role, wallet balance, account-based membership fields, ban state, device binding summary, and referral info.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -36,9 +36,49 @@
         "inviteCode": { "type": "string", "maxLength": 32 },
         "referredBy": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "number" },
-        "lastSeenAt": { "type": "number" }
+        "lastSeenAt": { "type": "number" },
+        "membershipPlanId": { "type": "string", "maxLength": 128 },
+        "membershipPlanName": { "type": "string", "maxLength": 80 },
+        "membershipStartAt": { "type": "number" },
+        "membershipStatus": { "type": "string", "enum": ["NONE", "ACTIVE", "EXPIRED", "SUSPENDED"] },
+        "boundDeviceHash": { "type": "string", "maxLength": 128 },
+        "boundDeviceLabel": { "type": "string", "maxLength": 80 },
+        "boundAt": { "type": "number" },
+        "sessionVersion": { "type": "number" }
       },
       "required": ["uid", "email", "displayName", "role", "walletBalance", "expiresAt", "banned", "inviteCode", "createdAt"]
+    },
+    "DeviceSession": {
+      "title": "DeviceSession",
+      "description": "Authoritative one-device binding per authenticated Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceTokenHash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "deviceLabel": { "type": "string", "maxLength": 80 },
+        "boundAt": { "type": "number" },
+        "lastSeenAt": { "type": "number" },
+        "sessionVersion": { "type": "number" }
+      },
+      "required": ["uid", "deviceTokenHash", "deviceLabel", "boundAt", "lastSeenAt", "sessionVersion"]
+    },
+    "PurchaseRequest": {
+      "title": "PurchaseRequest",
+      "description": "Immutable idempotency record preventing duplicate charges and replay attacks.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planName": { "type": "string", "maxLength": 80 },
+        "amountUsd": { "type": "number" },
+        "durationDays": { "type": "number" },
+        "previousExpiresAt": { "type": "number" },
+        "newExpiresAt": { "type": "number" },
+        "nonceSig": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["requestId", "uid", "planId", "amountUsd", "durationDays", "createdAt"]
     },
     "DramaFolder": {
       "title": "DramaFolder",
@@ -63,11 +103,11 @@
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },
-      "required": ["id", "title", "driveFolderId", "featured", "published", "createdAt", "updatedAt"]
+      "required": ["id", "title", "featured", "published", "createdAt", "updatedAt"]
     },
     "PricingPlan": {
       "title": "PricingPlan",
-      "description": "Subscription pricing plan managed by admin.",
+      "description": "Membership shop plan managed by admin.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -104,7 +144,7 @@
     },
     "LicenseKey": {
       "title": "LicenseKey",
-      "description": "Unique license key matched to plan duration.",
+      "description": "Unique license key matched to plan duration (optional legacy redemption).",
       "type": "object",
       "properties": {
         "keyCode": { "type": "string", "minLength": 4, "maxLength": 64 },
@@ -124,7 +164,7 @@
     },
     "WalletTransaction": {
       "title": "WalletTransaction",
-      "description": "Wallet and subscription transaction ledger.",
+      "description": "Wallet and membership transaction ledger.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -145,7 +185,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "actorEmail": { "type": "string", "maxLength": 160 },
         "action": { "type": "string", "maxLength": 240 },
-        "category": { "type": "string", "enum": ["folder", "payment", "key", "user", "settings"] },
+        "category": { "type": "string", "enum": ["folder", "payment", "key", "user", "settings", "device"] },
         "createdAt": { "type": "number" }
       },
       "required": ["id", "actorEmail", "action", "category", "createdAt"]
@@ -158,7 +198,15 @@
     },
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User profiles containing role, walletBalance, expiresAt, banned, and referredBy."
+      "description": "User profiles containing role, walletBalance, account-based membership, banned state, and device summary."
+    },
+    "/deviceSessions/{uid}": {
+      "schema": { "$ref": "#/entities/DeviceSession" },
+      "description": "Authoritative one-device session binding per Firebase UID."
+    },
+    "/purchaseRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PurchaseRequest" },
+      "description": "Immutable purchase idempotency ledger blocking double charges and replay attacks."
     },
     "/folders/{folderId}": {
       "schema": { "$ref": "#/entities/DramaFolder" },
@@ -166,7 +214,7 @@
     },
     "/plans/{planId}": {
       "schema": { "$ref": "#/entities/PricingPlan" },
-      "description": "Subscription pricing plans."
+      "description": "Membership shop plans."
     },
     "/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/PaymentSubmission" },

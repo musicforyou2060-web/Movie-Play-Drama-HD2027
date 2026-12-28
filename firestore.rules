@@ -61,7 +61,9 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'walletBalance', 'expiresAt', 'banned', 'inviteCode', 'createdAt'])
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'role', 'walletBalance', 'expiresAt',
-          'banned', 'inviteCode', 'referredBy', 'createdAt', 'lastSeenAt'
+          'banned', 'inviteCode', 'referredBy', 'createdAt', 'lastSeenAt',
+          'membershipPlanId', 'membershipPlanName', 'membershipStartAt', 'membershipStatus',
+          'boundDeviceHash', 'boundDeviceLabel', 'boundAt', 'sessionVersion'
         ])
         && isValidId(data.uid)
         && data.email is string && data.email.size() <= 160
@@ -73,7 +75,44 @@ service cloud.firestore {
         && data.inviteCode is string && data.inviteCode.size() <= 32
         && data.createdAt is number
         && (!('referredBy' in data) || (data.referredBy is string && data.referredBy.size() <= 64))
-        && (!('lastSeenAt' in data) || data.lastSeenAt is number);
+        && (!('lastSeenAt' in data) || data.lastSeenAt is number)
+        && (!('membershipPlanId' in data) || (data.membershipPlanId is string && data.membershipPlanId.size() <= 128))
+        && (!('membershipPlanName' in data) || (data.membershipPlanName is string && data.membershipPlanName.size() <= 80))
+        && (!('membershipStartAt' in data) || (data.membershipStartAt is number && data.membershipStartAt >= 0))
+        && (!('membershipStatus' in data) || data.membershipStatus in ['NONE', 'ACTIVE', 'EXPIRED', 'SUSPENDED'])
+        && (!('boundDeviceHash' in data) || (data.boundDeviceHash is string && data.boundDeviceHash.size() <= 128))
+        && (!('boundDeviceLabel' in data) || (data.boundDeviceLabel is string && data.boundDeviceLabel.size() <= 80))
+        && (!('boundAt' in data) || (data.boundAt is number && data.boundAt >= 0))
+        && (!('sessionVersion' in data) || (data.sessionVersion is number && data.sessionVersion >= 0));
+    }
+
+    function isValidDeviceSession(data) {
+      return data.keys().hasAll(['uid', 'deviceTokenHash', 'deviceLabel', 'boundAt', 'lastSeenAt', 'sessionVersion'])
+        && data.keys().hasOnly(['uid', 'deviceTokenHash', 'deviceLabel', 'boundAt', 'lastSeenAt', 'sessionVersion'])
+        && isValidId(data.uid)
+        && data.deviceTokenHash is string && data.deviceTokenHash.size() >= 32 && data.deviceTokenHash.size() <= 128
+        && data.deviceLabel is string && data.deviceLabel.size() <= 80
+        && data.boundAt is number && data.boundAt >= 0
+        && data.lastSeenAt is number && data.lastSeenAt >= 0
+        && data.sessionVersion is number && data.sessionVersion >= 1;
+    }
+
+    function isValidPurchaseRequest(data) {
+      return data.keys().hasAll(['requestId', 'uid', 'planId', 'amountUsd', 'durationDays', 'createdAt'])
+        && data.keys().hasOnly([
+          'requestId', 'uid', 'planId', 'planName', 'amountUsd', 'durationDays',
+          'previousExpiresAt', 'newExpiresAt', 'nonceSig', 'createdAt'
+        ])
+        && isValidId(data.requestId)
+        && isValidId(data.uid)
+        && isValidId(data.planId)
+        && data.amountUsd is number && data.amountUsd > 0 && data.amountUsd <= 5000
+        && data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 3650
+        && data.createdAt is number
+        && (!('planName' in data) || (data.planName is string && data.planName.size() <= 80))
+        && (!('previousExpiresAt' in data) || data.previousExpiresAt is number)
+        && (!('newExpiresAt' in data) || data.newExpiresAt is number)
+        && (!('nonceSig' in data) || (data.nonceSig is string && data.nonceSig.size() <= 128));
     }
 
     function isValidFolder(data) {
@@ -177,7 +216,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.actorEmail is string && data.actorEmail.size() <= 160
         && data.action is string && data.action.size() <= 240
-        && data.category in ['folder', 'payment', 'key', 'user', 'settings']
+        && data.category in ['folder', 'payment', 'key', 'user', 'settings', 'device']
         && data.createdAt is number;
     }
 
@@ -190,9 +229,6 @@ service cloud.firestore {
     }
 
     // 2. users/{uid} — strict anti-escalation RBAC
-    //    New accounts (including ?ref=CODE invites) MUST start as USER, balance 0, expiresAt 0, banned false.
-    //    Users CANNOT change role, banned, uid, or increase walletBalance directly.
-    //    For maximum production hardening, move Key Redemption & Wallet Purchase to Cloud Functions.
     match /users/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
@@ -219,16 +255,57 @@ service cloud.firestore {
           && (
             // Branch A: harmless profile heartbeat
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'lastSeenAt', 'referredBy'])
-            // Branch B: atomic key redemption or wallet self-purchase (balance can ONLY decrease; expiresAt can ONLY increase)
+            // Branch B: one-time initial device summary write (only when currently unbound)
             || (
-              incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'expiresAt', 'lastSeenAt'])
+              (!('boundDeviceHash' in existing()) || existing().boundDeviceHash == '')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['boundDeviceHash', 'boundDeviceLabel', 'boundAt', 'sessionVersion', 'lastSeenAt'])
+            )
+            // Branch C: atomic membership purchase or key redemption
+            // Wallet balance can ONLY decrease (>= 0); expiresAt can ONLY increase.
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'walletBalance', 'expiresAt', 'lastSeenAt',
+                'membershipPlanId', 'membershipPlanName', 'membershipStartAt', 'membershipStatus'
+              ])
               && incoming().walletBalance <= existing().walletBalance
+              && incoming().walletBalance >= 0
               && incoming().expiresAt >= existing().expiresAt
             )
           )
         )
       );
       allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // 2b. deviceSessions/{uid} — strict one-device lock (user cannot swap or delete!)
+    match /deviceSessions/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      // First-time binding only (fails if another device already bound this UID)
+      allow create: if isValidId(uid) && isOwner(uid) && isValidDeviceSession(incoming())
+        && incoming().uid == request.auth.uid;
+      // Heartbeat allowed ONLY when deviceTokenHash matches the bound device
+      allow update: if isValidId(uid) && isValidDeviceSession(incoming()) && (
+        isAdmin() || (
+          isOwner(uid)
+          && incoming().uid == existing().uid
+          && incoming().deviceTokenHash == existing().deviceTokenHash
+          && incoming().boundAt == existing().boundAt
+          && incoming().sessionVersion == existing().sessionVersion
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt', 'deviceLabel'])
+        )
+      );
+      // Only ADMIN can reset/release a device binding
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // 2c. purchaseRequests/{requestId} — immutable idempotency ledger against double charges & replays
+    match /purchaseRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (resource == null || existing().uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isValidId(requestId) && isSignedIn() && isValidPurchaseRequest(incoming())
+        && incoming().uid == request.auth.uid;
+      allow update, delete: if false;
     }
 
     // 3. folders/{folderId} — read by authenticated users (published only for non-admin); ADMIN write only
@@ -262,7 +339,6 @@ service cloud.firestore {
     }
 
     // 6. keys/{keyCode} — ADMIN full CRUD; authenticated user can lookup single code & redeem UNUSED -> ACTIVE
-    //    No public list scraping allowed for non-admins.
     match /keys/{keyCode} {
       allow get: if isSignedIn() && keyCode.size() >= 4 && keyCode.size() <= 64;
       allow list: if isAdmin() || (isSignedIn() && existing().redeemedByUid == request.auth.uid);
@@ -283,7 +359,7 @@ service cloud.firestore {
       );
     }
 
-    // 7. transactions/{txId} — users read own; users may only record PLAN_BUY (<=0) or KEY_REDEEM (0)
+    // 7. transactions/{txId} — users read own; users may only record PLAN_BUY (<0) or KEY_REDEEM (0)
     match /transactions/{txId} {
       allow get: if isValidId(txId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());

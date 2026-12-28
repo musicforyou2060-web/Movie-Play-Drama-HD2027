@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Wallet, Upload, CheckCircle2, ArrowUpRight, ArrowDownLeft, KeyRound } from 'lucide-react';
+import { Wallet, Upload, CheckCircle2, ArrowUpRight, ArrowDownLeft, KeyRound, ShoppingBag, Loader2 } from 'lucide-react';
 import type {
   AppSettings,
   PricingPlan,
@@ -14,12 +14,15 @@ interface WalletViewProps {
   settings: AppSettings;
   plans: PricingPlan[];
   transactions: WalletTransaction[];
+  serverNowMs: number;
+  purchasingPlanId?: string | null;
   onSubmitTopup: (payload: {
     amountUsd: number;
     txRef: string;
     receiptDataUrl: string;
   }) => Promise<void>;
   onBuyPlanWithWallet: (plan: PricingPlan) => Promise<void>;
+  onGoToShop?: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -28,8 +31,11 @@ export function WalletView({
   settings,
   plans,
   transactions,
+  serverNowMs,
+  purchasingPlanId = null,
   onSubmitTopup,
   onBuyPlanWithWallet,
+  onGoToShop,
   onNotify,
 }: WalletViewProps) {
   const [amountUsd, setAmountUsd] = useState('5');
@@ -79,48 +85,100 @@ export function WalletView({
     }
   };
 
+  const isMembershipActive = currentUser.expiresAt > serverNowMs && !currentUser.banned;
+  const txKindLabel = (kind: WalletTransaction['kind']) => {
+    switch (kind) {
+      case 'TOPUP':
+        return 'បញ្ចូលលុយ (Top-Up)';
+      case 'PLAN_BUY':
+        return 'ទិញ/បន្តកញ្ចប់ (Membership)';
+      case 'KEY_REDEEM':
+        return 'ប្រើ License Key';
+      case 'ADMIN_ADJUST':
+        return 'Admin កែសម្រួល';
+      default:
+        return kind;
+    }
+  };
+
   return (
     <div className="max-w-6xl mx-auto space-y-8">
-      <div className="bg-[#111318] border border-white/10 rounded-xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs text-[#9A9890]">
-            <Wallet className="w-4 h-4 text-[#D4A24C]" />
-            <span>សមតុល្យកាបូបលុយ (Wallet Balance)</span>
+      <div className="bg-[#111318] border border-white/10 rounded-xl p-6 space-y-6">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs text-[#9A9890]">
+              <Wallet className="w-4 h-4 text-[#D4A24C]" />
+              <span>សមតុល្យកាបូបលុយ (Wallet Balance)</span>
+            </div>
+            <p className="font-mono text-4xl font-bold text-[#F4F1EA] tabular-nums">
+              {formatUsd(currentUser.walletBalance)}
+            </p>
+            <p className="text-xs text-[#9A9890]">
+              ប្រើសមតុល្យនេះដើម្បីទិញ ឬបន្តកញ្ចប់សមាជិកភាពភ្លាមៗ ដោយមិនចាំបាច់បញ្ចូល Key ទេ។
+            </p>
           </div>
-          <p className="font-mono text-4xl font-bold text-[#F4F1EA] tabular-nums">
-            {formatUsd(currentUser.walletBalance)}
-          </p>
-          <p className="text-xs text-[#9A9890]">
-            ប្រើសមតុល្យនេះដើម្បីទិញ ឬបន្តកញ្ចប់ទស្សនាបានភ្លាមៗដោយស្វ័យប្រវត្តិ។
-          </p>
+
+          {onGoToShop && (
+            <button
+              type="button"
+              onClick={onGoToShop}
+              className="min-h-[42px] px-4 rounded-lg bg-[#171A21] hover:bg-white/10 border border-[#D4A24C]/40 text-xs font-semibold text-[#D4A24C] flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span>មើលហាងសមាជិកភាព (Membership Shop)</span>
+            </button>
+          )}
         </div>
 
-        <div className="grid sm:grid-cols-3 gap-3 w-full md:w-auto">
-          {activePlans.slice(0, 3).map((plan) => {
-            const canAfford = currentUser.walletBalance >= plan.priceUsd && !currentUser.banned;
-            return (
-              <button
-                key={plan.id}
-                type="button"
-                disabled={!canAfford}
-                onClick={() => onBuyPlanWithWallet(plan)}
-                className={`min-h-[68px] px-4 py-3 rounded-xl border text-left transition-colors ${
-                  canAfford
-                    ? 'bg-[#171A21] border-[#D4A24C]/40 hover:bg-[#D4A24C]/15 text-[#F4F1EA]'
-                    : 'bg-[#0D0F14] border-white/10 text-[#9A9890] opacity-60 cursor-not-allowed'
-                }`}
-              >
-                <p className="text-xs text-[#9A9890]">{plan.durationDays} ថ្ងៃ</p>
-                <p className="font-mono text-base font-bold tabular-nums mt-0.5">
-                  {formatUsd(plan.priceUsd)}
-                </p>
-                <p className="text-[11px] text-[#D4A24C] mt-1">
-                  {canAfford ? 'ទិញភ្លាម' : 'សមតុល្យមិនគ្រប់'}
-                </p>
-              </button>
-            );
-          })}
-        </div>
+        {activePlans.length > 0 && (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2 border-t border-white/10">
+            {activePlans.map((plan) => {
+              const canAfford =
+                currentUser.walletBalance >= plan.priceUsd && !currentUser.banned;
+              const isBusy = purchasingPlanId === plan.id;
+              const anyBusy = purchasingPlanId !== null;
+              return (
+                <button
+                  key={plan.id}
+                  type="button"
+                  disabled={!canAfford || anyBusy}
+                  onClick={() => onBuyPlanWithWallet(plan)}
+                  className={`min-h-[82px] px-4 py-3 rounded-xl border text-left transition-colors flex flex-col justify-between ${
+                    canAfford && !anyBusy
+                      ? 'bg-[#171A21] border-[#D4A24C]/40 hover:bg-[#D4A24C]/15 text-[#F4F1EA]'
+                      : 'bg-[#0D0F14] border-white/10 text-[#9A9890] opacity-65 cursor-not-allowed'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2 w-full">
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-[#F4F1EA] truncate">{plan.name}</p>
+                      <p className="text-[11px] text-[#9A9890]">{plan.durationDays} ថ្ងៃ</p>
+                    </div>
+                    <p className="font-mono text-base font-bold tabular-nums text-[#D4A24C] shrink-0">
+                      {formatUsd(plan.priceUsd)}
+                    </p>
+                  </div>
+                  <p className="text-[11px] text-[#D4A24C] mt-2 flex items-center gap-1.5 font-medium">
+                    {isBusy ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>កំពុងដំណើរការ...</span>
+                      </>
+                    ) : !canAfford ? (
+                      <span className="text-[#9A9890]">
+                        {currentUser.banned ? 'គណនីត្រូវបានផ្អាក' : 'សមតុល្យមិនគ្រប់'}
+                      </span>
+                    ) : isMembershipActive ? (
+                      <span>បន្តកញ្ចប់ (+{plan.durationDays} ថ្ងៃ)</span>
+                    ) : (
+                      <span>ទិញ &amp; បើកសកម្មភ្លាម</span>
+                    )}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="grid lg:grid-cols-2 gap-6 items-start">
@@ -246,7 +304,7 @@ export function WalletView({
                       <div className="min-w-0">
                         <p className="text-sm text-[#F4F1EA] truncate">{tx.note}</p>
                         <p className="text-xs text-[#9A9890] tabular-nums mt-0.5">
-                          {formatDateKm(tx.createdAt)}
+                          {txKindLabel(tx.kind)} · {formatDateKm(tx.createdAt)}
                         </p>
                       </div>
                     </div>

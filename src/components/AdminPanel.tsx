@@ -24,12 +24,15 @@ import {
   Search,
   Loader2,
   CheckCircle2,
+  Smartphone,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   AdminTab,
   AppSettings,
   DramaFolder,
   LicenseKey,
+  MembershipStatus,
   PaymentSubmission,
   PricingPlan,
   UserProfile,
@@ -69,6 +72,7 @@ interface AdminPanelProps {
       walletDelta?: number;
     }
   ) => Promise<void>;
+  onResetDeviceBinding: (uid: string) => Promise<void>;
   onSaveSettings: (settings: AppSettings, opts?: { silent?: boolean }) => Promise<void>;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
@@ -96,6 +100,7 @@ export function AdminPanel({
   onGenerateKey,
   onRevokeKey,
   onUpdateUser,
+  onResetDeviceBinding,
   onSaveSettings,
   onNotify,
 }: AdminPanelProps) {
@@ -277,13 +282,14 @@ export function AdminPanel({
       onNotify('សូមបញ្ចូលឈ្មោះ តម្លៃ និងចំនួនថ្ងៃឱ្យបានត្រឹមត្រូវ។', 'error');
       return;
     }
+    const existingPlan = editingPlanId ? vault.plans.find((p) => p.id === editingPlanId) : null;
     const plan: PricingPlan = {
       id: editingPlanId || createSafeId('plan'),
       name: planName.trim(),
       priceUsd,
       durationDays,
       description: planDesc.trim(),
-      active: true,
+      active: existingPlan ? existingPlan.active : true,
       popular: durationDays === 30,
     };
     await onSavePlan(plan, !editingPlanId);
@@ -418,15 +424,20 @@ export function AdminPanel({
 
             <div className="bg-[#111318] border border-white/10 rounded-xl p-5 space-y-3">
               <h3 className="text-base font-semibold text-[#F4F1EA] border-b border-white/10 pb-3">
-                កំណត់ត្រាសកម្មភាពថ្មីៗ
+                កំណត់ត្រាសវនកម្ម (Audit Logs)
               </h3>
               <div className="divide-y divide-white/10 max-h-[340px] overflow-y-auto">
                 {[...vault.logs]
                   .sort((a, b) => b.createdAt - a.createdAt)
-                  .slice(0, 15)
+                  .slice(0, 20)
                   .map((log) => (
                     <div key={log.id} className="py-3 space-y-0.5">
-                      <p className="text-sm text-[#F4F1EA]">{log.action}</p>
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-sm text-[#F4F1EA]">{log.action}</p>
+                        <span className="font-mono text-[10px] uppercase text-[#D4A24C] shrink-0">
+                          {log.category}
+                        </span>
+                      </div>
                       <p className="text-xs text-[#9A9890] tabular-nums">
                         {log.actorEmail} · {formatDateKm(log.createdAt)}
                       </p>
@@ -436,6 +447,64 @@ export function AdminPanel({
                   <p className="py-6 text-xs text-[#9A9890] text-center">មិនទាន់មានកំណត់ត្រាទេ។</p>
                 )}
               </div>
+            </div>
+          </div>
+
+          {/* Wallet Transactions Ledger */}
+          <div className="bg-[#111318] border border-white/10 rounded-xl p-5 space-y-3">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <h3 className="text-base font-semibold text-[#F4F1EA]">
+                បញ្ជីប្រតិបត្តិការ Wallet &amp; ការទិញសមាជិកភាព (Transactions Ledger)
+              </h3>
+              <span className="text-xs text-[#9A9890] tabular-nums">
+                {vault.transactions.length} ប្រតិបត្តិការ
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs min-w-[640px]">
+                <thead className="border-b border-white/10 text-[#9A9890]">
+                  <tr>
+                    <th className="py-2.5 pr-3 font-medium">អ្នកប្រើ</th>
+                    <th className="py-2.5 px-3 font-medium">ប្រភេទ</th>
+                    <th className="py-2.5 px-3 font-medium">បរិយាយ</th>
+                    <th className="py-2.5 px-3 font-medium text-right">ចំនួន (USD)</th>
+                    <th className="py-2.5 pl-3 font-medium text-right">កាលបរិច្ឆេទ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/10">
+                  {[...vault.transactions]
+                    .sort((a, b) => b.createdAt - a.createdAt)
+                    .slice(0, 25)
+                    .map((tx) => (
+                      <tr key={tx.id} className="hover:bg-white/[0.02]">
+                        <td className="py-2.5 pr-3 font-mono text-[#F4F1EA]">{tx.userEmail || tx.uid.slice(0, 8)}</td>
+                        <td className="py-2.5 px-3 font-mono text-[#D4A24C]">{tx.kind}</td>
+                        <td className="py-2.5 px-3 text-[#F4F1EA]/90 max-w-[260px] truncate">{tx.note}</td>
+                        <td
+                          className={`py-2.5 px-3 font-mono text-right tabular-nums font-semibold ${
+                            tx.amountUsd > 0
+                              ? 'text-emerald-400'
+                              : tx.amountUsd < 0
+                              ? 'text-amber-300'
+                              : 'text-[#9A9890]'
+                          }`}
+                        >
+                          {tx.amountUsd > 0 ? `+${formatUsd(tx.amountUsd)}` : formatUsd(tx.amountUsd)}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right text-[#9A9890] tabular-nums whitespace-nowrap">
+                          {formatDateKm(tx.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  {vault.transactions.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-[#9A9890]">
+                        មិនទាន់មានប្រតិបត្តិការ Wallet នៅឡើយទេ។
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -644,38 +713,73 @@ export function AdminPanel({
             </form>
 
             <div className="bg-[#111318] border border-white/10 rounded-xl divide-y divide-white/10">
-              {vault.plans.map((plan) => (
-                <div key={plan.id} className="p-4 flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-sm font-semibold text-[#F4F1EA]">
-                      {plan.name}{' '}
-                      <span className="font-mono text-[#D4A24C] ml-1 tabular-nums">
-                        {formatUsd(plan.priceUsd)}
-                      </span>{' '}
-                      <span className="text-xs text-[#9A9890] font-normal">
-                        · {plan.durationDays} ថ្ងៃ
-                      </span>
-                    </p>
-                    <p className="text-xs text-[#9A9890] mt-0.5">{plan.description}</p>
+              {vault.plans.map((plan) => {
+                const isEnabled = plan.active !== false;
+                return (
+                  <div
+                    key={plan.id}
+                    className={`p-4 flex items-center justify-between gap-4 ${
+                      isEnabled ? '' : 'opacity-65'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#F4F1EA] flex flex-wrap items-center gap-1.5">
+                        <span>{plan.name}</span>
+                        <span className="font-mono text-[#D4A24C] tabular-nums">
+                          {formatUsd(plan.priceUsd)}
+                        </span>
+                        <span className="text-xs text-[#9A9890] font-normal">
+                          · {plan.durationDays} ថ្ងៃ
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                            isEnabled
+                              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                              : 'bg-red-500/15 border-red-500/30 text-red-300'
+                          }`}
+                        >
+                          {isEnabled ? 'បើកលក់' : 'បានបិទ'}
+                        </span>
+                      </p>
+                      <p className="text-xs text-[#9A9890] mt-0.5 truncate">{plan.description}</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onSavePlan({ ...plan, active: !isEnabled }, false)}
+                        className={`min-h-[34px] px-2.5 rounded-lg border text-xs flex items-center gap-1 ${
+                          isEnabled
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+                            : 'bg-[#171A21] border-white/10 text-[#9A9890] hover:text-[#F4F1EA]'
+                        }`}
+                        title={isEnabled ? 'បិទកញ្ចប់' : 'បើកកញ្ចប់'}
+                      >
+                        {isEnabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                        <span>{isEnabled ? 'បើក' : 'បិទ'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditPlan(plan)}
+                        className="p-2 rounded-lg bg-[#171A21] border border-white/10 hover:bg-white/10 text-[#F4F1EA]"
+                        title="កែប្រែ"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeletePlan(plan.id)}
+                        className="p-2 rounded-lg bg-[#171A21] border border-white/10 hover:bg-red-500/20 text-[#9A9890] hover:text-red-300"
+                        title="លុប"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => startEditPlan(plan)}
-                      className="p-2 rounded-lg bg-[#171A21] border border-white/10 hover:bg-white/10 text-[#F4F1EA]"
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeletePlan(plan.id)}
-                      className="p-2 rounded-lg bg-[#171A21] border border-white/10 hover:bg-red-500/20 text-[#9A9890] hover:text-red-300"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
+              {vault.plans.length === 0 && (
+                <p className="p-6 text-center text-xs text-[#9A9890]">មិនទាន់មានកញ្ចប់តម្លៃទេ។</p>
+              )}
             </div>
           </div>
 
@@ -942,16 +1046,39 @@ export function AdminPanel({
           <div className="bg-[#111318] border border-white/10 rounded-xl divide-y divide-white/10">
             {filteredUsers.map((u: UserProfile) => {
               const t = formatCountdownKm(u.expiresAt, serverNowMs);
+              const deviceSession = vault.deviceSessions?.[u.uid];
+              const boundLabel = deviceSession?.deviceLabel || u.boundDeviceLabel || '';
+              const boundAt = deviceSession?.boundAt || u.boundAt || 0;
+              const effectiveStatus: MembershipStatus = u.banned
+                ? 'SUSPENDED'
+                : u.expiresAt > serverNowMs
+                ? 'ACTIVE'
+                : u.expiresAt > 0
+                ? 'EXPIRED'
+                : 'NONE';
+
               return (
                 <div
                   key={u.uid}
                   className="p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4"
                 >
-                  <div className="space-y-1 min-w-0">
-                    <p className="text-sm font-semibold text-[#F4F1EA]">
-                      {u.displayName}{' '}
-                      <span className="font-mono text-xs text-[#D4A24C] ml-1">{u.role}</span>
-                      {u.banned && <span className="text-xs text-red-300 ml-2">· បានផ្អាក</span>}
+                  <div className="space-y-1.5 min-w-0">
+                    <p className="text-sm font-semibold text-[#F4F1EA] flex flex-wrap items-center gap-2">
+                      <span>{u.displayName}</span>
+                      <span className="font-mono text-xs text-[#D4A24C]">{u.role}</span>
+                      <span
+                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${
+                          effectiveStatus === 'ACTIVE'
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                            : effectiveStatus === 'SUSPENDED'
+                            ? 'bg-red-500/15 border-red-500/30 text-red-300'
+                            : effectiveStatus === 'EXPIRED'
+                            ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                            : 'bg-white/5 border-white/10 text-[#9A9890]'
+                        }`}
+                      >
+                        {effectiveStatus}
+                      </span>
                     </p>
                     <p className="text-xs text-[#9A9890] truncate">
                       {u.email} · Wallet:{' '}
@@ -959,11 +1086,28 @@ export function AdminPanel({
                         {formatUsd(u.walletBalance)}
                       </span>{' '}
                       · Timer: <span className="tabular-nums text-[#F4F1EA]">{t.compact}</span>
+                      {u.membershipPlanName ? ` · កញ្ចប់: ${u.membershipPlanName}` : ''}
                     </p>
-                    <p className="text-[11px] text-[#9A9890]">
-                      Invite Code: <span className="font-mono text-[#F4F1EA]">{u.inviteCode}</span> ·
-                      អញ្ជើញដោយ៖ {resolveInviterName(u.referredBy)}
+                    <p className="text-[11px] text-[#9A9890] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="flex items-center gap-1">
+                        <Smartphone className="w-3 h-3 text-[#D4A24C]" />
+                        {boundLabel
+                          ? `${boundLabel}${boundAt ? ` (${formatDateKm(boundAt)})` : ''}`
+                          : 'មិនទាន់ភ្ជាប់ Device'}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        Invite: <span className="font-mono text-[#F4F1EA]">{u.inviteCode}</span>
+                      </span>
+                      <span>·</span>
+                      <span>អញ្ជើញដោយ៖ {resolveInviterName(u.referredBy)}</span>
                     </p>
+                    {(u.membershipStartAt || u.expiresAt > 0) && (
+                      <p className="text-[11px] text-[#9A9890] tabular-nums">
+                        សមាជិកភាព៖ {u.membershipStartAt ? formatDateKm(u.membershipStartAt) : '—'} →{' '}
+                        {u.expiresAt > 0 ? formatDateKm(u.expiresAt) : '—'}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -986,7 +1130,15 @@ export function AdminPanel({
                       onClick={() => onUpdateUser(u.uid, { walletDelta: 5 })}
                       className="min-h-[36px] px-2.5 rounded-lg bg-[#171A21] border border-white/10 text-xs text-emerald-400"
                     >
-                      +$5 Wallet
+                      +$5
+                    </button>
+                    <button
+                      type="button"
+                      disabled={u.walletBalance <= 0}
+                      onClick={() => onUpdateUser(u.uid, { walletDelta: -5 })}
+                      className="min-h-[36px] px-2.5 rounded-lg bg-[#171A21] border border-white/10 text-xs text-amber-300 disabled:opacity-40"
+                    >
+                      -$5
                     </button>
                     <button
                       type="button"
@@ -994,6 +1146,14 @@ export function AdminPanel({
                       className="min-h-[36px] px-2.5 rounded-lg bg-[#171A21] border border-white/10 text-xs text-[#9A9890] hover:text-[#F4F1EA]"
                     >
                       Reset ម៉ោង
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResetDeviceBinding(u.uid)}
+                      className="min-h-[36px] px-2.5 rounded-lg bg-[#171A21] border border-[#D4A24C]/40 text-xs text-[#D4A24C] hover:bg-[#D4A24C]/10 flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset Device</span>
                     </button>
                     {u.role !== 'ADMIN' && (
                       <button

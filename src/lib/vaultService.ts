@@ -12,16 +12,22 @@ import type { User } from 'firebase/auth';
 import type {
   ActivityLog,
   AppSettings,
+  DeviceBindingState,
+  DeviceSession,
   DramaFolder,
   LicenseKey,
+  MembershipStatus,
   PaymentSubmission,
   PricingPlan,
+  PurchaseRequestRecord,
   UserProfile,
   WalletTransaction,
 } from '../types/vault';
 import {
   OperationType,
   db,
+  fetchPurchaseNonce,
+  fetchServerDeviceSession,
   fetchServerNowMs,
   handleFirestoreError,
 } from './firebase';
@@ -299,6 +305,13 @@ export async function redeemKeyTx(
 
       tx.update(userRef, {
         expiresAt: nextExpiresAt,
+        membershipPlanId: keyData.planId || userData.membershipPlanId || '',
+        membershipPlanName: keyData.planName || `កញ្ចប់ ${keyData.durationDays} ថ្ងៃ`,
+        membershipStartAt:
+          Number(userData.expiresAt || 0) > serverNow && userData.membershipStartAt
+            ? userData.membershipStartAt
+            : serverNow,
+        membershipStatus: 'ACTIVE',
         lastSeenAt: serverNow,
       });
 
@@ -330,38 +343,116 @@ export async function redeemKeyTx(
 }
 
 /**
- * Atomic Wallet Self-Purchase
+ * Atomic Account-Based Membership Purchase / Renewal / Extension via Wallet Balance
+ * - Fetches short-lived HMAC-signed server nonce (/api/membership/nonce) to prevent replays
+ * - Re-reads authoritative plan price & duration from Firestore plans/{planId}
+ * - Writes immutable purchaseRequests/{requestId} ledger entry to block double charges
+ * - Extends seamlessly when user already has active membership time
  */
 export async function buyPlanWithWalletTx(
   user: UserProfile,
   plan: PricingPlan
-): Promise<{ nextBalance: number; nextExpiresAt: number }> {
+): Promise<{
+  requestId: string;
+  nextBalance: number;
+  nextExpiresAt: number;
+  membershipStartAt: number;
+  planName: string;
+  durationDays: number;
+  isRenewal: boolean;
+}> {
   const firestore = requireDb();
-  const serverNow = Math.max(await fetchServerNowMs(), Timestamp.now().toMillis());
+
+  // 1. Obtain trusted server nonce + timestamp
+  const nonce = await fetchPurchaseNonce({
+    uid: user.uid,
+    planId: plan.id,
+    amountUsd: Number(plan.priceUsd),
+    durationDays: Number(plan.durationDays),
+  });
+  const serverNow = Math.max(nonce.serverTimeMs, Timestamp.now().toMillis());
+  if (serverNow > nonce.expiresAtMs) {
+    throw new Error('សំណើទិញបានផុតកំណត់។ សូមព្យាយាមម្តងទៀត។');
+  }
+
   const userRef = doc(firestore, 'users', user.uid);
+  const planRef = doc(firestore, 'plans', plan.id);
+  const reqRef = doc(firestore, 'purchaseRequests', nonce.requestId);
 
   try {
     return await runTransaction(firestore, async (tx) => {
-      const userSnap = await tx.get(userRef);
-      if (!userSnap.exists()) throw new Error('រកមិនឃើញគណនីអ្នកប្រើទេ។');
+      const [reqSnap, userSnap, planSnap] = await Promise.all([
+        tx.get(reqRef),
+        tx.get(userRef),
+        tx.get(planRef),
+      ]);
+
+      if (reqSnap.exists()) {
+        throw new Error('សំណើទិញនេះត្រូវបានដំណើរការរួចហើយ (Duplicate Request Blocked)។');
+      }
+      if (!userSnap.exists()) {
+        throw new Error('រកមិនឃើញគណនីអ្នកប្រើទេ។');
+      }
+      if (!planSnap.exists()) {
+        throw new Error('រកមិនឃើញកញ្ចប់សមាជិកភាពនេះទេ។');
+      }
+
       const userData = userSnap.data() as UserProfile;
+      const planData = planSnap.data() as PricingPlan;
 
       if (userData.banned) {
         throw new Error('គណនីរបស់អ្នកត្រូវបានផ្អាកបណ្ដោះអាសន្ន។');
       }
+      if (planData.active === false) {
+        throw new Error('កញ្ចប់សមាជិកភាពនេះត្រូវបានបិទបណ្ដោះអាសន្ន។');
+      }
+
+      const authoritativePrice = Number(planData.priceUsd);
+      const authoritativeDays = Math.max(1, Math.round(Number(planData.durationDays)));
+      if (!Number.isFinite(authoritativePrice) || authoritativePrice <= 0) {
+        throw new Error('តម្លៃកញ្ចប់មិនត្រឹមត្រូវទេ។');
+      }
 
       const currentBal = Number(userData.walletBalance || 0);
-      if (currentBal < plan.priceUsd) {
+      if (currentBal < authoritativePrice) {
         throw new Error('សមតុល្យកាបូបលុយមិនគ្រប់គ្រាន់ទេ។ សូមបញ្ចូលលុយបន្ថែម។');
       }
 
-      const nextBalance = Number((currentBal - plan.priceUsd).toFixed(2));
-      const baseMs = Math.max(serverNow, Number(userData.expiresAt || 0));
-      const nextExpiresAt = baseMs + Math.max(1, Number(plan.durationDays)) * DAY_MS;
+      const prevExpiresAt = Number(userData.expiresAt || 0);
+      const isRenewal = prevExpiresAt > serverNow;
+      const baseMs = Math.max(serverNow, prevExpiresAt);
+      const nextExpiresAt = baseMs + authoritativeDays * DAY_MS;
+      const membershipStartAt =
+        isRenewal && userData.membershipStartAt && userData.membershipStartAt > 0
+          ? userData.membershipStartAt
+          : serverNow;
+      const nextBalance = Number((currentBal - authoritativePrice).toFixed(2));
+      if (nextBalance < 0) {
+        throw new Error('សមតុល្យកាបូបលុយមិនអាចតិចជាង $0 បានទេ។');
+      }
+
+      // Immutable idempotency ledger record
+      const requestRecord: PurchaseRequestRecord = {
+        requestId: nonce.requestId,
+        uid: user.uid,
+        planId: planData.id,
+        planName: planData.name.slice(0, 80),
+        amountUsd: authoritativePrice,
+        durationDays: authoritativeDays,
+        previousExpiresAt: prevExpiresAt,
+        newExpiresAt: nextExpiresAt,
+        nonceSig: nonce.signature,
+        createdAt: serverNow,
+      };
+      tx.set(reqRef, requestRecord);
 
       tx.update(userRef, {
         walletBalance: nextBalance,
         expiresAt: nextExpiresAt,
+        membershipPlanId: planData.id,
+        membershipPlanName: planData.name.slice(0, 80),
+        membershipStartAt,
+        membershipStatus: 'ACTIVE',
         lastSeenAt: serverNow,
       });
 
@@ -371,24 +462,167 @@ export async function buyPlanWithWalletTx(
         uid: user.uid,
         userEmail: user.email,
         kind: 'PLAN_BUY',
-        amountUsd: -Number(plan.priceUsd),
-        note: `ទិញ ${plan.name} (+${plan.durationDays} ថ្ងៃ) ពីកាបូបលុយ`,
+        amountUsd: -authoritativePrice,
+        note: `${isRenewal ? 'បន្តកញ្ចប់' : 'ទិញកញ្ចប់'} ${planData.name} (+${authoritativeDays} ថ្ងៃ) ពីកាបូបលុយ`,
         createdAt: serverNow,
       };
       tx.set(doc(firestore, 'transactions', txId), ledger);
 
-      return { nextBalance, nextExpiresAt };
+      return {
+        requestId: nonce.requestId,
+        nextBalance,
+        nextExpiresAt,
+        membershipStartAt,
+        planName: planData.name,
+        durationDays: authoritativeDays,
+        isRenewal,
+      };
     });
   } catch (err) {
     if (
       err instanceof Error &&
       (err.message.startsWith('សមតុល្យ') ||
         err.message.startsWith('រកមិនឃើញ') ||
-        err.message.startsWith('គណនី'))
+        err.message.startsWith('គណនី') ||
+        err.message.startsWith('កញ្ចប់') ||
+        err.message.startsWith('សំណើ') ||
+        err.message.startsWith('តម្លៃ'))
     ) {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+  }
+}
+
+export interface DeviceBindingCheckResult {
+  state: DeviceBindingState;
+  deviceLabel: string;
+  boundAt: number;
+  deviceTokenHash: string;
+}
+
+/**
+ * Server-backed One Device Binding
+ * Uses HttpOnly SameSite=None cookie token hash issued by POST /api/device/session
+ * so clearing localStorage does NOT bypass binding.
+ */
+export async function bindOrValidateDeviceSession(
+  userProfile: UserProfile
+): Promise<DeviceBindingCheckResult> {
+  if (userProfile.role === 'ADMIN') {
+    return {
+      state: 'BYPASS_ADMIN',
+      deviceLabel: 'Admin Multi-Device Access',
+      boundAt: 0,
+      deviceTokenHash: '',
+    };
+  }
+
+  const firestore = requireDb();
+  const serverInfo = await fetchServerDeviceSession();
+  const serverNow = Math.max(serverInfo.serverTimeMs, Timestamp.now().toMillis());
+  const sessionRef = doc(firestore, 'deviceSessions', userProfile.uid);
+  const userRef = doc(firestore, 'users', userProfile.uid);
+
+  try {
+    return await runTransaction(firestore, async (tx) => {
+      const [sessionSnap, userSnap] = await Promise.all([
+        tx.get(sessionRef),
+        tx.get(userRef),
+      ]);
+      const userData = userSnap.exists() ? (userSnap.data() as UserProfile) : userProfile;
+
+      if (!sessionSnap.exists()) {
+        const nextVersion = Math.max(1, Number(userData.sessionVersion || 0) + 1);
+        const newSession: DeviceSession = {
+          uid: userProfile.uid,
+          deviceTokenHash: serverInfo.deviceTokenHash,
+          deviceLabel: serverInfo.deviceLabel.slice(0, 80),
+          boundAt: serverNow,
+          lastSeenAt: serverNow,
+          sessionVersion: nextVersion,
+        };
+        tx.set(sessionRef, newSession);
+
+        if (!userData.boundDeviceHash) {
+          tx.update(userRef, {
+            boundDeviceHash: serverInfo.deviceTokenHash,
+            boundDeviceLabel: serverInfo.deviceLabel.slice(0, 80),
+            boundAt: serverNow,
+            sessionVersion: nextVersion,
+            lastSeenAt: serverNow,
+          });
+        }
+
+        return {
+          state: 'BOUND_THIS_DEVICE' as const,
+          deviceLabel: newSession.deviceLabel,
+          boundAt: newSession.boundAt,
+          deviceTokenHash: newSession.deviceTokenHash,
+        };
+      }
+
+      const existingSession = sessionSnap.data() as DeviceSession;
+      if (existingSession.deviceTokenHash === serverInfo.deviceTokenHash) {
+        tx.update(sessionRef, {
+          lastSeenAt: serverNow,
+          deviceLabel: serverInfo.deviceLabel.slice(0, 80),
+        });
+        return {
+          state: 'BOUND_THIS_DEVICE' as const,
+          deviceLabel: serverInfo.deviceLabel.slice(0, 80),
+          boundAt: existingSession.boundAt,
+          deviceTokenHash: existingSession.deviceTokenHash,
+        };
+      }
+
+      return {
+        state: 'BLOCKED_OTHER_DEVICE' as const,
+        deviceLabel: existingSession.deviceLabel || 'ឧបករណ៍ផ្សេង',
+        boundAt: existingSession.boundAt || 0,
+        deviceTokenHash: existingSession.deviceTokenHash,
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `deviceSessions/${userProfile.uid}`);
+  }
+}
+
+/**
+ * Admin: Reset / release a user's active one-device binding
+ */
+export async function resetDeviceBindingAdmin(
+  adminEmail: string,
+  targetUid: string
+): Promise<void> {
+  const firestore = requireDb();
+  const serverNow = Math.max(await fetchServerNowMs(), Timestamp.now().toMillis());
+  const sessionRef = doc(firestore, 'deviceSessions', targetUid);
+  const userRef = doc(firestore, 'users', targetUid);
+
+  try {
+    await runTransaction(firestore, async (tx) => {
+      const [sessionSnap, userSnap] = await Promise.all([
+        tx.get(sessionRef),
+        tx.get(userRef),
+      ]);
+      if (sessionSnap.exists()) {
+        tx.delete(sessionRef);
+      }
+      if (userSnap.exists()) {
+        const u = userSnap.data() as UserProfile;
+        tx.update(userRef, {
+          boundDeviceHash: '',
+          boundDeviceLabel: '',
+          boundAt: 0,
+          sessionVersion: Math.max(1, Number(u.sessionVersion || 0) + 1),
+          lastSeenAt: serverNow,
+        });
+      }
+    });
+    await writeActivityLog(adminEmail, `បានដោះសោឧបករណ៍ (Reset Device) សម្រាប់ ${targetUid}`, 'device');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `deviceSessions/${targetUid}`);
   }
 }
 
@@ -521,29 +755,56 @@ export async function updateUserAdminTx(
         : Number(u.walletBalance || 0);
 
       const nextBanned = typeof patch.banned === 'boolean' ? patch.banned : Boolean(u.banned);
+      const nextMembershipStatus: MembershipStatus = nextBanned
+        ? 'SUSPENDED'
+        : nextExpiresAt > serverNow
+        ? 'ACTIVE'
+        : nextExpiresAt > 0
+        ? 'EXPIRED'
+        : 'NONE';
+
+      const membershipStartAt = patch.revokeTime
+        ? 0
+        : patch.addDays && Number(u.expiresAt || 0) <= serverNow
+        ? serverNow
+        : Number(u.membershipStartAt || 0);
 
       tx.update(userRef, {
         banned: nextBanned,
         expiresAt: nextExpiresAt,
         walletBalance: nextBalance,
+        membershipStatus: nextMembershipStatus,
+        ...(membershipStartAt > 0 || patch.revokeTime ? { membershipStartAt } : {}),
       });
 
       if (patch.walletDelta) {
-        const txId = createSafeId('tx');
-        const ledger: WalletTransaction = {
-          id: txId,
-          uid: targetUid,
-          userEmail: u.email,
-          kind: 'ADMIN_ADJUST',
-          amountUsd: patch.walletDelta,
-          note: `Admin កែសម្រួលសមតុល្យ ${patch.walletDelta > 0 ? '+' : ''}$${patch.walletDelta.toFixed(2)}`,
-          createdAt: serverNow,
-        };
-        tx.set(doc(firestore, 'transactions', txId), ledger);
+        const appliedDelta = Number((nextBalance - Number(u.walletBalance || 0)).toFixed(2));
+        if (appliedDelta !== 0) {
+          const txId = createSafeId('tx');
+          const ledger: WalletTransaction = {
+            id: txId,
+            uid: targetUid,
+            userEmail: u.email,
+            kind: 'ADMIN_ADJUST',
+            amountUsd: appliedDelta,
+            note: `Admin កែសម្រួលសមតុល្យ ${appliedDelta > 0 ? '+' : ''}$${appliedDelta.toFixed(2)}`,
+            createdAt: serverNow,
+          };
+          tx.set(doc(firestore, 'transactions', txId), ledger);
+        }
       }
     });
 
-    await writeActivityLog(adminEmail, `បានកែប្រែសិទ្ធិអ្នកប្រើ ${targetUid}`, 'user');
+    const summaryParts: string[] = [];
+    if (typeof patch.banned === 'boolean') summaryParts.push(patch.banned ? 'ផ្អាកគណនី' : 'បើកគណនីវិញ');
+    if (patch.addDays) summaryParts.push(`+${patch.addDays} ថ្ងៃ`);
+    if (patch.revokeTime) summaryParts.push('Reset ម៉ោង');
+    if (patch.walletDelta) summaryParts.push(`Wallet ${patch.walletDelta > 0 ? '+' : ''}$${patch.walletDelta}`);
+    await writeActivityLog(
+      adminEmail,
+      `បានកែប្រែសិទ្ធិ ${targetUid}${summaryParts.length ? ` (${summaryParts.join(', ')})` : ''}`,
+      'user'
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${targetUid}`);
   }

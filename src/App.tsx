@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Home,
   Play,
@@ -43,6 +43,8 @@ import {
 import type {
   ActivityLog,
   AppSettings,
+  DeviceBindingState,
+  DeviceSession,
   DramaFolder,
   LicenseKey,
   PaymentSubmission,
@@ -71,6 +73,7 @@ import {
 import { DEFAULT_APP_SETTINGS, HERO_BANNER_IMAGE } from './lib/defaults';
 import {
   approvePaymentTx,
+  bindOrValidateDeviceSession,
   buyPlanWithWalletTx,
   createManualKeyDoc,
   deleteFolderDoc,
@@ -78,6 +81,7 @@ import {
   ensureUserProfile,
   redeemKeyTx,
   rejectPaymentTx,
+  resetDeviceBindingAdmin,
   revokeKeyDoc,
   saveFolderDoc,
   savePlanDoc,
@@ -93,6 +97,7 @@ import { InviteFriendsView } from './components/InviteFriendsView';
 import { AdminPanel } from './components/AdminPanel';
 import { AdminAccessGate } from './components/AdminAccessGate';
 import { AuthGateModal } from './components/AuthGateModal';
+import { DeviceBlockedScreen } from './components/DeviceBlockedScreen';
 
 type ToastState = { message: string; tone: 'info' | 'success' | 'error' } | null;
 
@@ -105,6 +110,7 @@ const EMPTY_VAULT: VaultState = {
   keys: [],
   transactions: [],
   logs: [],
+  deviceSessions: {},
 };
 
 export default function App() {
@@ -141,6 +147,16 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState<string>(uiPrefs?.searchQuery || '');
   const [toast, setToast] = useState<ToastState>(null);
   const [refreshingRole, setRefreshingRole] = useState(false);
+
+  // One-device binding & atomic purchase concurrency lock
+  const [deviceBindingState, setDeviceBindingState] = useState<DeviceBindingState>('CHECKING');
+  const [boundDeviceLabel, setBoundDeviceLabel] = useState('');
+  const [boundDeviceAt, setBoundDeviceAt] = useState(0);
+  const [recheckingDevice, setRecheckingDevice] = useState(false);
+  const [purchasingPlanId, setPurchasingPlanId] = useState<string | null>(null);
+  const purchasingRef = useRef(false);
+  const lastBoundCheckKeyRef = useRef('');
+  const deviceCheckInFlightRef = useRef(false);
 
   // Auto-save UI preferences locally
   useEffect(() => {
@@ -408,12 +424,101 @@ export default function App() {
           (err) => handleFirestoreError(err, OperationType.LIST, 'activityLogs')
         )
       );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'deviceSessions'), limit(100)),
+          (snap) => {
+            const map: Record<string, DeviceSession> = {};
+            snap.docs.forEach((d) => {
+              const data = d.data() as DeviceSession;
+              map[data.uid || d.id] = data;
+            });
+            setVault((prev) => ({
+              ...prev,
+              deviceSessions: map,
+            }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'deviceSessions')
+        )
+      );
     }
 
     return () => {
       unsubs.forEach((fn) => fn());
     };
   }, [authReady, firebaseUser?.uid, isAdmin, Boolean(currentProfile)]);
+
+  // Real-time one-device binding validation for non-Admin accounts
+  const verifyDeviceBinding = useCallback(
+    async (profile: UserProfile, force = false) => {
+      if (profile.role === 'ADMIN') {
+        setDeviceBindingState('BYPASS_ADMIN');
+        setBoundDeviceLabel('Admin Multi-Device Access');
+        setBoundDeviceAt(0);
+        return;
+      }
+      if (deviceCheckInFlightRef.current) return;
+      const key = `${profile.uid}:${profile.sessionVersion || 0}`;
+      if (!force && lastBoundCheckKeyRef.current === key) return;
+      lastBoundCheckKeyRef.current = key;
+      deviceCheckInFlightRef.current = true;
+      try {
+        const res = await bindOrValidateDeviceSession(profile);
+        setDeviceBindingState(res.state);
+        setBoundDeviceLabel(res.deviceLabel);
+        setBoundDeviceAt(res.boundAt);
+      } catch (err) {
+        console.error('Device binding verification failed:', err);
+        setDeviceBindingState('CHECKING');
+        notify('មិនអាចផ្ទៀងផ្ទាត់ឧបករណ៍បានទេ។ សូមពិនិត្យការតភ្ជាប់ ឬ Firestore Rules។', 'error');
+      } finally {
+        deviceCheckInFlightRef.current = false;
+      }
+    },
+    [notify]
+  );
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !db || !authReady || !currentProfile) return;
+    verifyDeviceBinding(currentProfile);
+
+    if (currentProfile.role === 'ADMIN') return;
+    let hadExistingSession = false;
+    const sessionRef = doc(db, 'deviceSessions', currentProfile.uid);
+    const unsub = onSnapshot(
+      sessionRef,
+      (snap) => {
+        if (!snap.exists()) {
+          // Only auto re-bind when Admin explicitly cleared an existing binding
+          if (hadExistingSession) {
+            hadExistingSession = false;
+            lastBoundCheckKeyRef.current = '';
+            verifyDeviceBinding(currentProfile, true);
+          }
+        } else {
+          hadExistingSession = true;
+          const remote = snap.data() as DeviceSession;
+          setBoundDeviceLabel(remote.deviceLabel || '');
+          setBoundDeviceAt(remote.boundAt || 0);
+        }
+      },
+      () => {
+        // Ignore transient permission errors during sign-out
+      }
+    );
+    return () => unsub();
+  }, [authReady, currentProfile?.uid, currentProfile?.role, currentProfile?.sessionVersion, verifyDeviceBinding]);
+
+  const handleRecheckDevice = async () => {
+    if (!currentProfile) return;
+    setRecheckingDevice(true);
+    try {
+      await verifyDeviceBinding(currentProfile, true);
+    } finally {
+      setRecheckingDevice(false);
+    }
+  };
 
   // Hard Invite-link RBAC guard (strictly blocks Admin tab on Invite links)
   useEffect(() => {
@@ -528,7 +633,11 @@ export default function App() {
   const handleLogout = async () => {
     if (!auth) return;
     await signOut(auth);
+    lastBoundCheckKeyRef.current = '';
     setCurrentProfile(null);
+    setDeviceBindingState('CHECKING');
+    setBoundDeviceLabel('');
+    setBoundDeviceAt(0);
     setActiveTab('home');
     setVault((prev) => ({
       ...prev,
@@ -538,6 +647,7 @@ export default function App() {
       users: [],
       keys: [],
       logs: [],
+      deviceSessions: {},
     }));
     notify('បានចាកចេញពីគណនីរួចរាល់។', 'info');
   };
@@ -598,11 +708,29 @@ export default function App() {
   const handleBuyPlanWithWallet = async (plan: PricingPlan) => {
     const user = requireSignedIn();
     if (!user) return;
+    if (purchasingRef.current) {
+      notify('ប្រតិបត្តិការកំពុងដំណើរការ សូមរង់ចាំបន្តិច។', 'info');
+      return;
+    }
+    if (deviceBindingState === 'BLOCKED_OTHER_DEVICE' && !isAdmin) {
+      notify('គណនីនេះត្រូវបានចងភ្ជាប់ជាមួយឧបករណ៍ផ្សេង។', 'error');
+      return;
+    }
+    purchasingRef.current = true;
+    setPurchasingPlanId(plan.id);
     try {
-      await buyPlanWithWalletTx(user, plan);
-      notify(`បានទិញ ${plan.name} ដោយជោគជ័យ! ម៉ោងទស្សនាត្រូវបានបន្តភ្លាមៗ។`, 'success');
+      const res = await buyPlanWithWalletTx(user, plan);
+      notify(
+        res.isRenewal
+          ? `បានបន្តកញ្ចប់ ${res.planName} (+${res.durationDays} ថ្ងៃ) ជោគជ័យ!`
+          : `បានទិញ ${res.planName} និងបើកសមាជិកភាពជោគជ័យ!`,
+        'success'
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'មិនអាចទិញកញ្ចប់បានទេ។', 'error');
+    } finally {
+      purchasingRef.current = false;
+      setPurchasingPlanId(null);
     }
   };
 
@@ -732,6 +860,16 @@ export default function App() {
       notify('បានធ្វើបច្ចុប្បន្នភាពគណនីអ្នកប្រើ។', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'កែប្រែគណនីបរាជ័យ។', 'error');
+    }
+  };
+
+  const handleResetDeviceBinding = async (uid: string) => {
+    if (!isAdmin || !currentProfile) return;
+    try {
+      await resetDeviceBindingAdmin(currentProfile.email, uid);
+      notify('បានដោះសោឧបករណ៍ (Reset Device Binding) រួចរាល់។', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'មិនអាច Reset Device Binding បានទេ។', 'error');
     }
   };
 
@@ -1171,55 +1309,88 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'player' && currentProfile && (
-          <PlayerView
-            folder={selectedFolder}
-            allFolders={visibleFolders}
-            currentUser={currentProfile}
-            settings={vault.settings}
-            isAdmin={isAdmin}
-            serverNowMs={serverNowMs}
-            onSelectFolder={openFolderPlayer}
-            onGoToPlans={() => setActiveTab('timer')}
-            onGoToRedeem={() => setActiveTab('redeem')}
-            onNotify={notify}
-          />
-        )}
+        {/* One-device lockout for non-Admin protected views */}
+        {activeTab !== 'home' &&
+          activeTab !== 'admin' &&
+          currentProfile &&
+          !isAdmin &&
+          deviceBindingState === 'BLOCKED_OTHER_DEVICE' && (
+            <DeviceBlockedScreen
+              userEmail={currentProfile.email}
+              boundDeviceLabel={boundDeviceLabel}
+              boundAt={boundDeviceAt}
+              rechecking={recheckingDevice}
+              onRecheck={handleRecheckDevice}
+              onLogout={handleLogout}
+            />
+          )}
 
-        {activeTab === 'wallet' && currentProfile && (
-          <WalletView
-            currentUser={currentProfile}
-            settings={vault.settings}
-            plans={vault.plans}
-            transactions={vault.transactions}
-            onSubmitTopup={handleSubmitTopup}
-            onBuyPlanWithWallet={handleBuyPlanWithWallet}
-            onNotify={notify}
-          />
-        )}
+        {activeTab === 'player' &&
+          currentProfile &&
+          (isAdmin || deviceBindingState !== 'BLOCKED_OTHER_DEVICE') && (
+            <PlayerView
+              folder={selectedFolder}
+              allFolders={visibleFolders}
+              currentUser={currentProfile}
+              settings={vault.settings}
+              isAdmin={isAdmin}
+              serverNowMs={serverNowMs}
+              deviceBlocked={!isAdmin && deviceBindingState === 'BLOCKED_OTHER_DEVICE'}
+              boundDeviceLabel={boundDeviceLabel}
+              onSelectFolder={openFolderPlayer}
+              onGoToPlans={() => setActiveTab('timer')}
+              onGoToRedeem={() => setActiveTab('redeem')}
+              onNotify={notify}
+            />
+          )}
 
-        {(activeTab === 'redeem' || activeTab === 'timer') && currentProfile && (
-          <RedeemAndTimerView
-            mode={activeTab}
-            currentUser={currentProfile}
-            settings={vault.settings}
-            plans={vault.plans}
-            payments={vault.payments}
-            serverNowMs={serverNowMs}
-            onRedeemKey={handleRedeemKey}
-            onSubmitPlanPayment={handleSubmitPlanPayment}
-            onBuyPlanWithWallet={handleBuyPlanWithWallet}
-            onNotify={notify}
-          />
-        )}
+        {activeTab === 'wallet' &&
+          currentProfile &&
+          (isAdmin || deviceBindingState !== 'BLOCKED_OTHER_DEVICE') && (
+            <WalletView
+              currentUser={currentProfile}
+              settings={vault.settings}
+              plans={vault.plans}
+              transactions={vault.transactions}
+              serverNowMs={serverNowMs}
+              purchasingPlanId={purchasingPlanId}
+              onSubmitTopup={handleSubmitTopup}
+              onBuyPlanWithWallet={handleBuyPlanWithWallet}
+              onGoToShop={() => setActiveTab('timer')}
+              onNotify={notify}
+            />
+          )}
 
-        {activeTab === 'invite' && currentProfile && (
-          <InviteFriendsView
-            currentUser={currentProfile}
-            invitedCount={invitedCount}
-            onNotify={notify}
-          />
-        )}
+        {(activeTab === 'redeem' || activeTab === 'timer') &&
+          currentProfile &&
+          (isAdmin || deviceBindingState !== 'BLOCKED_OTHER_DEVICE') && (
+            <RedeemAndTimerView
+              mode={activeTab}
+              currentUser={currentProfile}
+              settings={vault.settings}
+              plans={vault.plans}
+              payments={vault.payments}
+              serverNowMs={serverNowMs}
+              deviceLabel={boundDeviceLabel}
+              deviceBindingState={deviceBindingState}
+              purchasingPlanId={purchasingPlanId}
+              onRedeemKey={handleRedeemKey}
+              onSubmitPlanPayment={handleSubmitPlanPayment}
+              onBuyPlanWithWallet={handleBuyPlanWithWallet}
+              onGoToWallet={() => setActiveTab('wallet')}
+              onNotify={notify}
+            />
+          )}
+
+        {activeTab === 'invite' &&
+          currentProfile &&
+          (isAdmin || deviceBindingState !== 'BLOCKED_OTHER_DEVICE') && (
+            <InviteFriendsView
+              currentUser={currentProfile}
+              invitedCount={invitedCount}
+              onNotify={notify}
+            />
+          )}
 
         {activeTab === 'admin' && !isInvitedSession && !isAdmin && (
           <AdminAccessGate
@@ -1246,6 +1417,7 @@ export default function App() {
             onGenerateKey={handleGenerateKey}
             onRevokeKey={handleRevokeKey}
             onUpdateUser={handleUpdateUser}
+            onResetDeviceBinding={handleResetDeviceBinding}
             onSaveSettings={handleSaveSettings}
             onNotify={notify}
           />

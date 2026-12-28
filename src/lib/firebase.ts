@@ -7,6 +7,10 @@ import {
   setPersistence,
   type Auth,
 } from 'firebase/auth';
+import {
+  initializeAppCheck,
+  ReCaptchaV3Provider,
+} from 'firebase/app-check';
 import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/analytics';
 import {
   doc,
@@ -85,6 +89,19 @@ if (isFirebaseConfigured) {
   dbInstance = resolvedConfig.firestoreDatabaseId
     ? getFirestore(appInstance, resolvedConfig.firestoreDatabaseId)
     : getFirestore(appInstance);
+
+  // Initialize Firebase App Check when reCAPTCHA v3 site key is configured
+  const appCheckSiteKey = (import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY || '').trim();
+  if (typeof window !== 'undefined' && appCheckSiteKey) {
+    try {
+      initializeAppCheck(appInstance, {
+        provider: new ReCaptchaV3Provider(appCheckSiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch {
+      // Ignore duplicate or unsupported App Check init in restricted iframes
+    }
+  }
 
   // Safely initialize Analytics only when supported by the browser environment
   if (typeof window !== 'undefined' && resolvedConfig.measurementId) {
@@ -201,4 +218,53 @@ export async function fetchServerNowMs(): Promise<number> {
     // Fallback to device clock if offline
   }
   return Date.now();
+}
+
+export interface ServerDeviceSessionInfo {
+  deviceTokenHash: string;
+  deviceLabel: string;
+  serverTimeMs: number;
+}
+
+export async function fetchServerDeviceSession(): Promise<ServerDeviceSessionInfo> {
+  const res = await fetch('/api/device/session', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'KhmerDramaVault',
+    },
+  });
+  if (!res.ok) {
+    throw new Error('មិនអាចផ្ទៀងផ្ទាត់សម័យឧបករណ៍ពីម៉ាស៊ីនមេបានទេ។');
+  }
+  return (await res.json()) as ServerDeviceSessionInfo;
+}
+
+export interface ServerPurchaseNonce {
+  requestId: string;
+  signature: string;
+  serverTimeMs: number;
+  expiresAtMs: number;
+}
+
+export async function fetchPurchaseNonce(payload: {
+  uid: string;
+  planId: string;
+  amountUsd: number;
+  durationDays: number;
+}): Promise<ServerPurchaseNonce> {
+  const res = await fetch('/api/membership/nonce', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'KhmerDramaVault',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error('មិនអាចបង្កើតសំណើទិញដែលមានសុវត្ថិភាពបានទេ។');
+  }
+  return (await res.json()) as ServerPurchaseNonce;
 }

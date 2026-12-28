@@ -26,6 +26,8 @@ interface PlayerViewProps {
   settings: AppSettings;
   isAdmin: boolean;
   serverNowMs: number;
+  deviceBlocked?: boolean;
+  boundDeviceLabel?: string;
   onSelectFolder: (folder: DramaFolder) => void;
   onGoToPlans: () => void;
   onGoToRedeem: () => void;
@@ -39,6 +41,8 @@ export function PlayerView({
   settings,
   isAdmin,
   serverNowMs,
+  deviceBlocked = false,
+  boundDeviceLabel = '',
   onSelectFolder,
   onGoToPlans,
   onGoToRedeem,
@@ -103,7 +107,7 @@ export function PlayerView({
 
   const timer = formatCountdownKm(currentUser.expiresAt, serverNowMs);
   const maintenanceLocked = settings.maintenanceMode && !isAdmin;
-  const isAccessAllowed = isAdmin || (timer.active && !currentUser.banned);
+  const isAccessAllowed = isAdmin || (timer.active && !currentUser.banned && !deviceBlocked);
 
   const currentEpisode = activeFolder.episodes[episodeIndex] || activeFolder.episodes[0];
   const videoEmbedUrl = currentEpisode?.driveFileId
@@ -241,14 +245,18 @@ export function PlayerView({
                   <h3 className="text-xl font-bold text-[#F4F1EA]">
                     {currentUser.banned
                       ? 'គណនីរបស់អ្នកត្រូវបានផ្អាកបណ្ដោះអាសន្ន'
+                      : deviceBlocked
+                      ? 'គណនីនេះភ្ជាប់ជាមួយឧបករណ៍ផ្សេង'
                       : 'ម៉ោងទស្សនារបស់អ្នកបានផុតកំណត់'}
                   </h3>
                   <p className="text-sm text-[#9A9890]">
                     {currentUser.banned
                       ? 'សូមទាក់ទងអ្នកគ្រប់គ្រងប្រព័ន្ធដើម្បីបើកគណនីឡើងវិញ។'
-                      : 'សូមទិញកញ្ចប់តាម QR ឬកាបូបលុយ ឬបញ្ចូល Key ដើម្បីដោះសោទស្សនារឿងភាគភ្លាមៗ។'}
+                      : deviceBlocked
+                      ? `គណនីត្រូវបានចងភ្ជាប់ជាមួយ ${boundDeviceLabel || 'ឧបករណ៍ផ្សេង'}។ សូមទាក់ទង Admin ដើម្បី Reset Device Binding។`
+                      : 'សូមទិញកញ្ចប់សមាជិកភាពពីកាបូបលុយ ឬបញ្ចូល Key ដើម្បីដោះសោទស្សនារឿងភាគភ្លាមៗ។'}
                   </p>
-                  {!currentUser.banned && (
+                  {!currentUser.banned && !deviceBlocked && (
                     <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                       <button
                         type="button"
