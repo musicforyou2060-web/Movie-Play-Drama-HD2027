@@ -16,6 +16,7 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
 import { getFunctions, type Functions } from 'firebase/functions';
@@ -88,9 +89,21 @@ if (isFirebaseConfigured) {
   setPersistence(authInstance, browserLocalPersistence).catch(() => {
     // Ignore persistence errors in restricted browser storage contexts
   });
-  dbInstance = resolvedConfig.firestoreDatabaseId
-    ? getFirestore(appInstance, resolvedConfig.firestoreDatabaseId)
-    : getFirestore(appInstance);
+  try {
+    dbInstance = initializeFirestore(
+      appInstance,
+      {
+        experimentalAutoDetectLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 },
+        ignoreUndefinedProperties: true,
+      },
+      resolvedConfig.firestoreDatabaseId
+    );
+  } catch {
+    dbInstance = resolvedConfig.firestoreDatabaseId
+      ? getFirestore(appInstance, resolvedConfig.firestoreDatabaseId)
+      : getFirestore(appInstance);
+  }
   functionsInstance = getFunctions(appInstance);
 
   // Initialize Firebase App Check when reCAPTCHA v3 site key is configured
@@ -200,14 +213,27 @@ export async function testConnection(): Promise<boolean> {
   if (connectionChecked) return true;
   connectionChecked = true;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    // Probe publicly readable settings/app doc instead of blocked test/connection path
+    await getDocFromServer(doc(db, 'settings', 'app'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code =
+      typeof error === 'object' && error && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    const msg = error instanceof Error ? error.message : String(error);
+    if (
+      code === 'unavailable' ||
+      msg.includes('client is offline') ||
+      msg.includes('Could not reach Cloud Firestore')
+    ) {
+      // Transient offline / transport negotiation; Firestore client auto-retries with long polling
       return false;
     }
-    return true;
+    if (code === 'invalid-argument' || code === 'not-found') {
+      console.warn('Firestore connection check warning:', msg);
+    }
+    return false;
   }
 }
 
