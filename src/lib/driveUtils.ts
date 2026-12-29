@@ -50,9 +50,35 @@ export function getDriveFolderEmbedUrl(folderId: string, mode: 'grid' | 'list' =
   return `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#${mode}`;
 }
 
-export function getDriveFilePreviewUrl(fileId: string): string {
+export function getDriveFilePreviewUrl(fileId: string, autoplay = false): string {
   if (!fileId || !/^[a-zA-Z0-9_-]+$/.test(fileId)) return '';
-  return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`;
+  const base = `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`;
+  return autoplay ? `${base}?autoplay=1` : base;
+}
+
+export function parseDurationToSeconds(label?: string): number {
+  if (!label) return 0;
+  const trimmed = label.trim().toLowerCase();
+  if (!trimmed) return 0;
+
+  // Match HH:MM:SS or MM:SS
+  const colonMatch = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (colonMatch) {
+    if (colonMatch[3] !== undefined) {
+      return Number(colonMatch[1]) * 3600 + Number(colonMatch[2]) * 60 + Number(colonMatch[3]);
+    }
+    return Number(colonMatch[1]) * 60 + Number(colonMatch[2]);
+  }
+
+  // Match e.g. "45m", "45 min", "1h 20m", "1h20m"
+  let total = 0;
+  const hrMatch = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours|ម៉ោង)/);
+  const minMatch = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes|នាទី)/);
+  const secMatch = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds|វិ)/);
+  if (hrMatch) total += Math.round(Number(hrMatch[1]) * 3600);
+  if (minMatch) total += Math.round(Number(minMatch[1]) * 60);
+  if (secMatch) total += Math.round(Number(secMatch[1]));
+  return total;
 }
 
 export function generateLicenseKey(durationDays: number): string {

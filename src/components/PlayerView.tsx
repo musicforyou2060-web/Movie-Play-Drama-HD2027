@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -14,15 +14,25 @@ import {
   ChevronRight,
   Wrench,
   Clock,
+  ZoomIn,
+  ZoomOut,
+  Repeat,
 } from 'lucide-react';
 import type { AppSettings, DramaFolder, UserProfile } from '../types/vault';
 import {
   formatCountdownKm,
   getDriveFilePreviewUrl,
   getDriveFolderEmbedUrl,
+  parseDurationToSeconds,
 } from '../lib/driveUtils';
 import { DEFAULT_LOGO_URL } from '../lib/defaults';
 import { PosterImage } from './PosterImage';
+
+type AspectMode = '16:9' | '4:3' | 'full';
+
+const ZOOM_STEPS = [0.85, 1, 1.15, 1.3, 1.5, 1.75, 2];
+const AUTO_NEXT_COUNTDOWN_SEC = 5;
+const PREFS_KEY = 'kdv_player_prefs_v1';
 
 function formatElapsedTime(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -33,6 +43,24 @@ function formatElapsedTime(totalSeconds: number): string {
     return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function readPlayerPrefs(): { autoPlay: boolean; aspectMode: AspectMode } {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return { autoPlay: true, aspectMode: '4:3' };
+    const parsed = JSON.parse(raw) as Partial<{ autoPlay: boolean; aspectMode: AspectMode }>;
+    const aspect: AspectMode =
+      parsed.aspectMode === '16:9' || parsed.aspectMode === '4:3' || parsed.aspectMode === 'full'
+        ? parsed.aspectMode
+        : '4:3';
+    return {
+      autoPlay: typeof parsed.autoPlay === 'boolean' ? parsed.autoPlay : true,
+      aspectMode: aspect,
+    };
+  } catch {
+    return { autoPlay: true, aspectMode: '4:3' };
+  }
 }
 
 interface PlayerViewProps {
@@ -66,27 +94,50 @@ export function PlayerView({
   onGoToRedeem,
   onNotify,
 }: PlayerViewProps) {
+  const initialPrefs = useMemo(() => readPlayerPrefs(), []);
   const activeFolder = folder || allFolders[0] || null;
   const [episodeIndex, setEpisodeIndex] = useState(0);
   const [sourceMode, setSourceMode] = useState<'episode' | 'folder'>('episode');
   const [folderGridMode, setFolderGridMode] = useState<'grid' | 'list'>('grid');
   const [theaterMode, setTheaterMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [autoNextPrompt, setAutoNextPrompt] = useState(false);
+  const [cssFullscreen, setCssFullscreen] = useState(false);
+  const [aspectMode, setAspectMode] = useState<AspectMode>(initialPrefs.aspectMode);
+  const [videoZoom, setVideoZoom] = useState(1);
+  const [autoPlay, setAutoPlay] = useState(initialPrefs.autoPlay);
+  const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
+
+  // Explicit playback state: starts false (waiting) so timer stays at 00:00 until user starts playback
+  const [hasStarted, setHasStarted] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [isStopped, setIsStopped] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
+
+  const pendingAutoStartRef = useRef(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
   const appLogoUrl = settings.logoUrl?.trim() ? settings.logoUrl : DEFAULT_LOGO_URL;
 
+  // Persist player preferences (autoPlay & aspectMode)
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ autoPlay, aspectMode }));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [autoPlay, aspectMode]);
+
+  // Reset when changing drama folder
   useEffect(() => {
     setEpisodeIndex(0);
-    setAutoNextPrompt(false);
+    setAutoNextCountdown(null);
+    setHasStarted(false);
     setIsPaused(false);
     setIsStopped(false);
     setElapsedSec(0);
+    setVideoZoom(1);
+    pendingAutoStartRef.current = false;
     if (activeFolder?.driveViewMode) {
       setFolderGridMode(activeFolder.driveViewMode);
     }
@@ -97,27 +148,93 @@ export function PlayerView({
     }
   }, [activeFolder?.id]);
 
-  // Reset pause/stop/timer when changing episode or source mode
+  // Reset playback timer when changing episode or source mode
   useEffect(() => {
+    const shouldAutoStart = pendingAutoStartRef.current;
+    pendingAutoStartRef.current = false;
+    setAutoNextCountdown(null);
     setIsPaused(false);
     setIsStopped(false);
     setElapsedSec(0);
+    if (sourceMode === 'episode' && shouldAutoStart) {
+      setHasStarted(true);
+    } else {
+      setHasStarted(false);
+    }
   }, [episodeIndex, sourceMode]);
 
-  // Live mm:ss video session timer (ticks while episode is playing, pauses on Pause, resets on Stop/Replay)
+  const currentEpisode = activeFolder?.episodes[episodeIndex] || activeFolder?.episodes[0];
+  const episodeDurationSec = useMemo(
+    () => parseDurationToSeconds(currentEpisode?.durationLabel),
+    [currentEpisode?.durationLabel]
+  );
+  const hasPrevEpisode = episodeIndex > 0;
+  const hasNextEpisode = activeFolder ? episodeIndex < activeFolder.episodes.length - 1 : false;
+  const maintenanceLocked = settings.maintenanceMode && !isAdmin;
+  const isActuallyPlaying =
+    sourceMode === 'episode' && hasStarted && !isPaused && !isStopped && !maintenanceLocked;
+
+  // Live mm:ss video timer — strictly ticks ONLY when playback has actually started and is not paused/stopped
   useEffect(() => {
-    if (sourceMode !== 'episode' || isPaused || isStopped || settings.maintenanceMode && !isAdmin) {
-      return;
-    }
+    if (!isActuallyPlaying) return;
     const timerId = window.setInterval(() => {
       setElapsedSec((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(timerId);
-  }, [sourceMode, isPaused, isStopped, settings.maintenanceMode, isAdmin]);
+  }, [isActuallyPlaying]);
 
-  // Best-effort Anti-Copy / Anti-Download keyboard protection while Player is open
+  // Auto-Next trigger when configured episode duration finishes while autoPlay is ON
+  useEffect(() => {
+    if (
+      !autoPlay ||
+      !isActuallyPlaying ||
+      !hasNextEpisode ||
+      episodeDurationSec <= 0 ||
+      autoNextCountdown !== null
+    ) {
+      return;
+    }
+    if (elapsedSec >= episodeDurationSec) {
+      setAutoNextCountdown(AUTO_NEXT_COUNTDOWN_SEC);
+    }
+  }, [
+    autoPlay,
+    isActuallyPlaying,
+    hasNextEpisode,
+    episodeDurationSec,
+    elapsedSec,
+    autoNextCountdown,
+  ]);
+
+  // Auto-Next countdown ticker -> advances to next episode automatically
+  useEffect(() => {
+    if (autoNextCountdown === null) return;
+    if (!autoPlay || !hasNextEpisode || !isActuallyPlaying) {
+      setAutoNextCountdown(null);
+      return;
+    }
+    if (autoNextCountdown <= 0) {
+      pendingAutoStartRef.current = true;
+      setAutoNextCountdown(null);
+      setEpisodeIndex((prev) => prev + 1);
+      setSourceMode('episode');
+      setReloadNonce((n) => n + 1);
+      onNotify('កំពុងចាក់ភាគបន្ទាប់ដោយស្វ័យប្រវត្ត...', 'info');
+      return;
+    }
+    const id = window.setTimeout(() => {
+      setAutoNextCountdown((prev) => (prev === null ? null : prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(id);
+  }, [autoNextCountdown, autoPlay, hasNextEpisode, isActuallyPlaying, onNotify]);
+
+  // Best-effort Anti-Copy / Anti-Download keyboard protection + Escape exits CSS fullscreen
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && cssFullscreen) {
+        setCssFullscreen(false);
+        return;
+      }
       const key = e.key.toLowerCase();
       if (
         e.key === 'F12' ||
@@ -133,7 +250,17 @@ export function PlayerView({
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [onNotify]);
+  }, [onNotify, cssFullscreen]);
+
+  // Lock body scroll during CSS fullscreen on mobile
+  useEffect(() => {
+    if (!cssFullscreen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [cssFullscreen]);
 
   useEffect(() => {
     const handleFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -151,58 +278,52 @@ export function PlayerView({
   }
 
   const timer = formatCountdownKm(currentUser.expiresAt, serverNowMs);
-  const maintenanceLocked = settings.maintenanceMode && !isAdmin;
   const isAccessAllowed =
     isAdmin || (timer.active && !currentUser.banned && !deviceBlocked && !keyBlockedReason);
 
-  const currentEpisode = activeFolder.episodes[episodeIndex] || activeFolder.episodes[0];
   const videoEmbedUrl = currentEpisode?.driveFileId
-    ? getDriveFilePreviewUrl(currentEpisode.driveFileId)
+    ? getDriveFilePreviewUrl(currentEpisode.driveFileId, hasStarted && !isPaused && !isStopped)
     : '';
   const folderEmbedUrl = activeFolder.driveFolderId
     ? getDriveFolderEmbedUrl(activeFolder.driveFolderId, folderGridMode)
     : '';
 
-  const hasPrevEpisode = episodeIndex > 0;
-  const hasNextEpisode = episodeIndex < activeFolder.episodes.length - 1;
+  const isAnyFullscreen = isFullscreen || cssFullscreen;
 
   const handleToggleFullscreen = async () => {
-    if (!stageRef.current) return;
-    try {
-      if (!document.fullscreenElement) {
-        await stageRef.current.requestFullscreen();
-      } else {
+    if (isFullscreen) {
+      try {
         await document.exitFullscreen();
+      } catch {
+        setCssFullscreen(false);
       }
-    } catch {
-      onNotify('កម្មវិធីរុករកមិនគាំទ្រ Fullscreen នៅទីនេះទេ។', 'info');
+      return;
     }
+    if (cssFullscreen) {
+      setCssFullscreen(false);
+      return;
+    }
+    if (stageRef.current?.requestFullscreen) {
+      try {
+        await stageRef.current.requestFullscreen();
+        return;
+      } catch {
+        // Fallback to reliable CSS fullscreen for mobile browsers / iframes
+      }
+    }
+    setCssFullscreen(true);
   };
 
-  const handlePrevEpisode = () => {
-    if (hasPrevEpisode) {
-      setEpisodeIndex((prev) => prev - 1);
-      setSourceMode('episode');
-      setAutoNextPrompt(false);
-      setIsPaused(false);
-      setIsStopped(false);
-    }
-  };
-
-  const handleNextEpisode = () => {
-    if (hasNextEpisode) {
-      setEpisodeIndex((prev) => prev + 1);
-      setSourceMode('episode');
-      setAutoNextPrompt(false);
-      setIsPaused(false);
-      setIsStopped(false);
-    }
+  const handleStartPlayback = () => {
+    setIsStopped(false);
+    setIsPaused(false);
+    setHasStarted(true);
+    setAutoNextCountdown(null);
   };
 
   const handleTogglePause = () => {
-    if (isStopped) {
-      setIsStopped(false);
-      setIsPaused(false);
+    if (!hasStarted || isStopped) {
+      handleStartPlayback();
       return;
     }
     setIsPaused((prev) => !prev);
@@ -211,29 +332,99 @@ export function PlayerView({
   const handleStop = () => {
     setIsStopped(true);
     setIsPaused(false);
+    setHasStarted(false);
     setElapsedSec(0);
+    setAutoNextCountdown(null);
   };
 
   const handleReplay = () => {
     setIsStopped(false);
     setIsPaused(false);
+    setHasStarted(true);
     setElapsedSec(0);
+    setAutoNextCountdown(null);
     setReloadNonce((n) => n + 1);
-    onNotify('កំពុងផ្ទុកវីដេអូឡើងវិញ...', 'info');
+    onNotify('កំពុងចាក់វីដេអូឡើងវិញ...', 'info');
   };
+
+  const handleSelectEpisode = (idx: number) => {
+    if (idx === episodeIndex && sourceMode === 'episode') {
+      pendingAutoStartRef.current = false;
+      setAutoNextCountdown(null);
+      setIsStopped(false);
+      setIsPaused(false);
+      setHasStarted(true);
+      setElapsedSec(0);
+      setReloadNonce((n) => n + 1);
+      return;
+    }
+    pendingAutoStartRef.current = autoPlay;
+    setEpisodeIndex(idx);
+    setSourceMode('episode');
+    setAutoNextCountdown(null);
+    setReloadNonce((n) => n + 1);
+  };
+
+  const handlePrevEpisode = () => {
+    if (hasPrevEpisode) {
+      handleSelectEpisode(episodeIndex - 1);
+    }
+  };
+
+  const handleNextEpisode = () => {
+    if (hasNextEpisode) {
+      handleSelectEpisode(episodeIndex + 1);
+    }
+  };
+
+  const handleZoomOut = () => {
+    setVideoZoom((current) => {
+      const idx = ZOOM_STEPS.findIndex((s) => s >= current - 0.001);
+      if (idx <= 0) return ZOOM_STEPS[0];
+      return ZOOM_STEPS[idx - 1];
+    });
+  };
+
+  const handleZoomIn = () => {
+    setVideoZoom((current) => {
+      const idx = ZOOM_STEPS.findIndex((s) => s > current + 0.001);
+      if (idx === -1) return ZOOM_STEPS[ZOOM_STEPS.length - 1];
+      return ZOOM_STEPS[idx];
+    });
+  };
+
+  const handleResetZoom = () => setVideoZoom(1);
+
+  const stageAspectClass = isAnyFullscreen
+    ? 'w-full h-full'
+    : aspectMode === '16:9'
+    ? 'aspect-video w-full'
+    : aspectMode === '4:3'
+    ? 'aspect-[4/3] sm:aspect-[16/10] w-full'
+    : theaterMode
+    ? 'h-[72vh] min-h-[420px] w-full'
+    : 'h-[60vh] min-h-[380px] sm:h-auto sm:aspect-[16/9] w-full';
+
+  const statusLabel = !hasStarted
+    ? 'រង់ចាំចាក់'
+    : isStopped
+    ? 'បានបញ្ឈប់'
+    : isPaused
+    ? 'ផ្អាក'
+    : 'កំពុងចាក់';
 
   const watermarkText = `${currentUser.email || currentUser.displayName} · ID:${currentUser.uid.slice(0, 8)}`;
 
   return (
     <div
-      className={`space-y-6 select-none ${theaterMode ? 'max-w-none' : 'max-w-7xl mx-auto'}`}
+      className={`space-y-4 sm:space-y-6 select-none ${theaterMode ? 'max-w-none' : 'max-w-7xl mx-auto'}`}
       onContextMenu={(e) => {
         e.preventDefault();
         onNotify('ការចុចម៉ៅស្តាំត្រូវបានបិទនៅលើផ្ទាំងទស្សនា។', 'info');
       }}
       onDragStart={(e) => e.preventDefault()}
     >
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 text-xs text-[#9A9890]">
             <span>{activeFolder.genre || 'រឿងភាគ'}</span>
@@ -242,11 +433,11 @@ export function PlayerView({
             <span aria-hidden="true">·</span>
             <span>{isAccessAllowed ? 'បើកដំណើរការ' : 'ជាប់សោ'}</span>
           </div>
-          <h2 className="text-2xl md:text-3xl font-bold text-[#F4F1EA] leading-tight">
+          <h2 className="text-xl sm:text-2xl md:text-3xl font-bold text-[#F4F1EA] leading-tight">
             {activeFolder.khmerTitle || activeFolder.title}
           </h2>
           {activeFolder.englishTitle && (
-            <p className="text-sm text-[#9A9890]">{activeFolder.englishTitle}</p>
+            <p className="text-xs sm:text-sm text-[#9A9890]">{activeFolder.englishTitle}</p>
           )}
         </div>
 
@@ -256,7 +447,7 @@ export function PlayerView({
             <button
               type="button"
               onClick={() => setSourceMode('episode')}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 sourceMode === 'episode'
                   ? 'bg-[#D4A24C] text-[#090A0D] font-semibold'
                   : 'text-[#9A9890] hover:text-[#F4F1EA]'
@@ -270,7 +461,7 @@ export function PlayerView({
               <button
                 type="button"
                 onClick={() => setSourceMode('folder')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   sourceMode === 'folder'
                     ? 'bg-[#D4A24C] text-[#090A0D] font-semibold'
                     : 'text-[#9A9890] hover:text-[#F4F1EA]'
@@ -282,12 +473,32 @@ export function PlayerView({
             )}
           </div>
 
+          {/* Aspect Ratio / Full View switcher */}
+          {sourceMode === 'episode' && (
+            <div className="inline-flex items-center p-1 rounded-xl bg-[#111318] border border-white/10 shrink-0">
+              {(['16:9', '4:3', 'full'] as AspectMode[]).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setAspectMode(mode)}
+                  className={`min-h-[34px] px-2 sm:px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    aspectMode === mode
+                      ? 'bg-white/15 text-[#D4A24C] font-semibold'
+                      : 'text-[#9A9890] hover:text-[#F4F1EA]'
+                  }`}
+                >
+                  {mode === 'full' ? 'ពេញ' : mode}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="inline-flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setTheaterMode((v) => !v)}
               title={theaterMode ? 'បិទ Theater Mode' : 'បើក Theater Mode'}
-              className={`min-h-[42px] px-3 rounded-xl border text-xs font-medium whitespace-nowrap transition-colors ${
+              className={`hidden sm:inline-flex items-center min-h-[42px] px-3 rounded-xl border text-xs font-medium whitespace-nowrap transition-colors ${
                 theaterMode
                   ? 'bg-[#D4A24C]/15 border-[#D4A24C]/50 text-[#D4A24C]'
                   : 'bg-[#111318] border-white/10 hover:bg-white/5 text-[#F4F1EA]'
@@ -299,23 +510,64 @@ export function PlayerView({
             <button
               type="button"
               onClick={handleToggleFullscreen}
-              title="Fullscreen"
+              title="ពេញអេក្រង់ (Fullscreen)"
               aria-label="Fullscreen"
-              className="min-h-[42px] min-w-[42px] px-3 rounded-xl bg-[#111318] border border-white/10 hover:bg-white/5 text-xs font-medium text-[#F4F1EA] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              className="min-h-[42px] min-w-[42px] px-2.5 sm:px-3 rounded-xl bg-[#111318] border border-white/10 hover:bg-white/5 text-xs font-medium text-[#F4F1EA] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              {isAnyFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
               <span className="hidden sm:inline">ពេញអេក្រង់</span>
             </button>
           </div>
         </div>
       </div>
 
-      <div className={`grid gap-6 ${theaterMode ? 'grid-cols-1' : 'lg:grid-cols-[1fr_320px]'}`}>
-        <div className="space-y-4">
+      <div className={`grid gap-5 sm:gap-6 ${theaterMode ? 'grid-cols-1' : 'lg:grid-cols-[1fr_320px]'}`}>
+        <div className="space-y-3 sm:space-y-4">
+          {/* Video Stage — Full-bleed edge-to-edge on mobile for spacious viewing */}
           <div
             ref={stageRef}
-            className="relative aspect-video w-full bg-[#050608] border border-white/10 rounded-xl overflow-hidden"
+            className={
+              cssFullscreen
+                ? 'fixed inset-0 z-[100] bg-black overflow-hidden flex items-center justify-center'
+                : `relative -mx-4 sm:mx-0 ${stageAspectClass} bg-[#050608] border-y sm:border border-white/10 rounded-none sm:rounded-xl overflow-hidden`
+            }
           >
+            {cssFullscreen && (
+              <div className="absolute top-2.5 left-2.5 z-40 flex items-center gap-1.5 bg-black/65 backdrop-blur-sm border border-white/15 rounded-lg p-1">
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreen}
+                  className="min-h-[34px] px-2.5 rounded-md bg-white/10 hover:bg-white/20 text-xs font-medium text-[#F4F1EA] flex items-center gap-1.5"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>ចាកចេញ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleZoomOut}
+                  aria-label="Zoom out"
+                  className="min-h-[34px] min-w-[32px] rounded-md hover:bg-white/15 text-[#F4F1EA] flex items-center justify-center"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetZoom}
+                  className="min-h-[34px] px-1.5 text-[11px] font-mono tabular-nums text-[#D4A24C]"
+                >
+                  {Math.round(videoZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={handleZoomIn}
+                  aria-label="Zoom in"
+                  className="min-h-[34px] min-w-[32px] rounded-md hover:bg-white/15 text-[#F4F1EA] flex items-center justify-center"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {maintenanceLocked ? (
               <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#090A0D]/95 p-6 text-center space-y-4">
                 <Wrench className="w-10 h-10 text-[#D4A24C]" strokeWidth={1.5} />
@@ -376,64 +628,69 @@ export function PlayerView({
               </div>
             ) : sourceMode === 'folder' && folderEmbedUrl ? (
               <>
-                <iframe
-                  key={`${activeFolder.id}-${folderGridMode}-${reloadNonce}`}
-                  src={folderEmbedUrl}
-                  title={activeFolder.khmerTitle}
-                  className="w-full h-full border-0 bg-[#111318]"
-                  allow="autoplay; fullscreen"
-                  sandbox="allow-scripts allow-same-origin allow-presentation"
-                />
-                {/* Solid opaque branded logo cover completely hiding the external pop-out/download button */}
+                <div
+                  className="w-full h-full origin-center transition-transform duration-200"
+                  style={{ transform: `scale(${videoZoom})` }}
+                >
+                  <iframe
+                    key={`${activeFolder.id}-${folderGridMode}-${reloadNonce}`}
+                    src={folderEmbedUrl}
+                    title={activeFolder.khmerTitle}
+                    className="w-full h-full border-0 bg-[#111318]"
+                    allow="autoplay; fullscreen"
+                    sandbox="allow-scripts allow-same-origin allow-presentation"
+                  />
+                </div>
+                {/* Compact borderless floating logo covering Google Drive pop-out button */}
                 <button
                   type="button"
                   aria-label="Protected by app branding"
-                  className="absolute top-0 right-0 w-[92px] h-[68px] sm:w-[100px] sm:h-[72px] z-30 bg-[#050608] rounded-bl-2xl border-l border-b border-white/10 flex items-center justify-center cursor-not-allowed touch-none select-none shadow-lg"
+                  className="absolute top-2 right-2 w-8 h-8 sm:w-9 sm:h-9 z-30 rounded-lg bg-white/95 p-[2px] flex items-center justify-center overflow-hidden cursor-not-allowed touch-none select-none shadow-sm"
                   onContextMenu={(e) => e.preventDefault()}
-                  onTouchStart={(e) => {
-                    e.stopPropagation();
-                  }}
+                  onTouchStart={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     onNotify('តំបន់ទាញយក និងបើកតំណខាងក្រៅត្រូវបានការពារ។', 'info');
                   }}
                 >
-                  <span className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-white p-1 border border-white/20 flex items-center justify-center overflow-hidden shadow-sm">
-                    <img
-                      src={appLogoUrl}
-                      alt={settings.appName}
-                      className="w-full h-full object-contain pointer-events-none"
-                    />
-                  </span>
+                  <img
+                    src={appLogoUrl}
+                    alt={settings.appName}
+                    className="w-full h-full object-contain pointer-events-none"
+                  />
                 </button>
               </>
             ) : videoEmbedUrl ? (
-              isStopped || isPaused ? (
-                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#090A0D]/92 p-6 text-center space-y-4">
+              !hasStarted || isStopped || isPaused ? (
+                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#090A0D] p-6 text-center space-y-3.5">
                   <PosterImage
                     src={activeFolder.thumbnailUrl}
                     alt={activeFolder.khmerTitle}
                     title={activeFolder.khmerTitle}
-                    className="absolute inset-0 w-full h-full object-cover opacity-30"
+                    className="absolute inset-0 w-full h-full object-cover opacity-40"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/55 to-[#090A0D]/70" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D]/95 via-[#090A0D]/45 to-[#090A0D]/60" />
                   <div className="relative z-10 flex flex-col items-center space-y-3">
                     <button
                       type="button"
-                      onClick={handleTogglePause}
-                      className="w-16 h-16 rounded-full bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] flex items-center justify-center shadow-[0_10px_30px_rgba(212,162,76,0.35)] transition-transform active:scale-95"
+                      onClick={handleStartPlayback}
+                      className="w-16 h-16 rounded-full bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] flex items-center justify-center shadow-[0_10px_30px_rgba(212,162,76,0.38)] transition-transform active:scale-95"
                       aria-label="ចាក់វីដេអូ"
                     >
                       <Play className="w-7 h-7 fill-current ml-0.5" />
                     </button>
                     <p className="text-sm font-semibold text-[#F4F1EA]">
-                      {isStopped ? 'បានបញ្ឈប់វីដេអូ' : 'បានផ្អាកវីដេអូ'}
+                      {isStopped
+                        ? 'បានបញ្ឈប់វីដេអូ'
+                        : isPaused
+                        ? 'បានផ្អាកវីដេអូ'
+                        : 'ចុចដើម្បីចាក់វីដេអូ'}
                     </p>
-                    <p className="text-xs text-[#9A9890] tabular-nums">
+                    <p className="text-xs text-[#F4F1EA]/75 tabular-nums">
                       {currentEpisode?.title || activeFolder.khmerTitle}
                       {' · '}
-                      <span className="font-mono text-[#D4A24C]">
+                      <span className="font-mono text-[#D4A24C] font-semibold">
                         {formatElapsedTime(elapsedSec)}
                         {currentEpisode?.durationLabel ? ` / ${currentEpisode.durationLabel}` : ''}
                       </span>
@@ -442,38 +699,39 @@ export function PlayerView({
                 </div>
               ) : (
                 <>
-                  <iframe
-                    key={`${currentEpisode?.id}-${videoEmbedUrl}-${reloadNonce}`}
-                    src={videoEmbedUrl}
-                    title={currentEpisode?.title || activeFolder.khmerTitle}
-                    className="w-full h-full border-0 bg-black"
-                    allow="autoplay; encrypted-media; fullscreen"
-                    sandbox="allow-scripts allow-same-origin allow-presentation"
-                    referrerPolicy="no-referrer"
-                    allowFullScreen
-                  />
-                  {/* Solid opaque branded logo cover completely hiding Google Drive pop-out / open-in-new-tab icon */}
+                  <div
+                    className="w-full h-full origin-center transition-transform duration-200"
+                    style={{ transform: `scale(${videoZoom})` }}
+                  >
+                    <iframe
+                      key={`${currentEpisode?.id}-${videoEmbedUrl}-${reloadNonce}`}
+                      src={videoEmbedUrl}
+                      title={currentEpisode?.title || activeFolder.khmerTitle}
+                      className="w-full h-full border-0 bg-black"
+                      allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+                      sandbox="allow-scripts allow-same-origin allow-presentation"
+                      referrerPolicy="no-referrer"
+                      allowFullScreen
+                    />
+                  </div>
+                  {/* Compact borderless floating logo covering Google Drive pop-out button */}
                   <button
                     type="button"
                     aria-label="Protected by app branding"
-                    className="absolute top-0 right-0 w-[92px] h-[68px] sm:w-[100px] sm:h-[72px] z-30 bg-[#050608] rounded-bl-2xl border-l border-b border-white/10 flex items-center justify-center cursor-not-allowed touch-none select-none shadow-lg"
+                    className="absolute top-2.5 right-2.5 w-8 h-8 sm:w-9 sm:h-9 z-30 rounded-lg bg-white/95 p-[2px] flex items-center justify-center overflow-hidden cursor-not-allowed touch-none select-none shadow-sm"
                     onContextMenu={(e) => e.preventDefault()}
-                    onTouchStart={(e) => {
-                      e.stopPropagation();
-                    }}
+                    onTouchStart={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
                       onNotify('ការទាញយក និងបើកតំណខាងក្រៅត្រូវបានបិទ។', 'info');
                     }}
                   >
-                    <span className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-white p-1 border border-white/20 flex items-center justify-center overflow-hidden shadow-sm">
-                      <img
-                        src={appLogoUrl}
-                        alt={settings.appName}
-                        className="w-full h-full object-contain pointer-events-none"
-                      />
-                    </span>
+                    <img
+                      src={appLogoUrl}
+                      alt={settings.appName}
+                      className="w-full h-full object-contain pointer-events-none"
+                    />
                   </button>
                 </>
               )
@@ -497,7 +755,7 @@ export function PlayerView({
               </div>
             )}
 
-            {isAccessAllowed && !maintenanceLocked && !isPaused && !isStopped && (
+            {isActuallyPlaying && isAccessAllowed && (
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
@@ -508,10 +766,12 @@ export function PlayerView({
               </div>
             )}
 
-            {autoNextPrompt && hasNextEpisode && isAccessAllowed && (
-              <div className="absolute bottom-4 right-4 z-30 bg-[#111318]/95 border border-[#D4A24C]/40 rounded-xl p-4 max-w-xs space-y-3 shadow-xl">
+            {autoNextCountdown !== null && hasNextEpisode && isAccessAllowed && (
+              <div className="absolute bottom-3 right-3 z-40 bg-[#111318]/95 border border-[#D4A24C]/45 rounded-xl p-3.5 max-w-[260px] space-y-2.5 shadow-xl">
                 <div>
-                  <p className="text-xs text-[#D4A24C] font-medium">ភាគបន្ទាប់</p>
+                  <p className="text-[11px] text-[#D4A24C] font-medium tabular-nums">
+                    ភាគបន្ទាប់ក្នុង {autoNextCountdown} វិនាទី
+                  </p>
                   <p className="text-sm font-semibold text-[#F4F1EA] mt-0.5 truncate">
                     {activeFolder.episodes[episodeIndex + 1]?.title}
                   </p>
@@ -520,27 +780,28 @@ export function PlayerView({
                   <button
                     type="button"
                     onClick={handleNextEpisode}
-                    className="flex-1 min-h-[38px] px-3 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-xs font-semibold flex items-center justify-center gap-1.5"
+                    className="flex-1 min-h-[36px] px-3 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-xs font-semibold flex items-center justify-center gap-1.5"
                   >
                     <SkipForward className="w-3.5 h-3.5" />
                     <span>ចាក់ឥឡូវ</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setAutoNextPrompt(false)}
-                    className="min-h-[38px] px-3 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-[#F4F1EA]"
+                    onClick={() => setAutoNextCountdown(null)}
+                    className="min-h-[36px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-[#F4F1EA]"
                   >
-                    បិទ
+                    បោះបង់
                   </button>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Sleek Cinema Transport Controls Bar (Prev / Replay / Pause-Play / Stop / Next) */}
+          {/* Sleek Cinema Transport Controls + Timer + Zoom + Auto-Play */}
           {sourceMode === 'episode' && isAccessAllowed && !maintenanceLocked && (
-            <div className="bg-[#111318] border border-white/10 rounded-xl px-3 sm:px-4 py-2.5 flex flex-col sm:flex-row items-center justify-between gap-2.5">
-              <div className="flex items-center justify-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+            <div className="bg-[#111318] border border-white/10 rounded-xl p-3 sm:px-4 sm:py-3 space-y-2.5">
+              {/* Row 1: Playback transport buttons */}
+              <div className="flex items-center justify-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={handlePrevEpisode}
@@ -565,18 +826,18 @@ export function PlayerView({
                 <button
                   type="button"
                   onClick={handleTogglePause}
-                  title={isPaused || isStopped ? 'ចាក់បន្ត (Play)' : 'ផ្អាក (Pause)'}
-                  className="min-h-[42px] px-4 sm:px-5 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+                  title={isActuallyPlaying ? 'ផ្អាក (Pause)' : 'ចាក់ (Play)'}
+                  className="min-h-[42px] px-5 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-colors"
                 >
-                  {isPaused || isStopped ? (
-                    <>
-                      <Play className="w-4 h-4 fill-current shrink-0" />
-                      <span>ចាក់</span>
-                    </>
-                  ) : (
+                  {isActuallyPlaying ? (
                     <>
                       <Pause className="w-4 h-4 fill-current shrink-0" />
                       <span>ផ្អាក</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-4 h-4 fill-current shrink-0" />
+                      <span>ចាក់</span>
                     </>
                   )}
                 </button>
@@ -584,7 +845,7 @@ export function PlayerView({
                 <button
                   type="button"
                   onClick={handleStop}
-                  disabled={isStopped}
+                  disabled={!hasStarted && isStopped}
                   title="បញ្ឈប់ (Stop)"
                   className="min-h-[42px] px-3 rounded-lg bg-[#171A21] hover:bg-red-500/15 hover:border-red-500/35 disabled:opacity-35 border border-white/10 text-xs font-medium text-[#F4F1EA] flex items-center justify-center gap-1.5 transition-colors"
                 >
@@ -604,24 +865,85 @@ export function PlayerView({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-2.5 gap-y-1 text-xs text-[#9A9890] tabular-nums shrink-0">
-                <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#D4A24C]">
-                  <Clock className="w-3.5 h-3.5 shrink-0" />
-                  <span>{formatElapsedTime(elapsedSec)}</span>
-                  {currentEpisode?.durationLabel && (
-                    <span className="text-[#9A9890] font-normal">
-                      / {currentEpisode.durationLabel}
-                    </span>
-                  )}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="text-[#F4F1EA] font-semibold">
-                  {currentEpisode?.title || `ភាគ ${String(episodeIndex + 1).padStart(2, '0')}`}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {String(episodeIndex + 1).padStart(2, '0')} / {String(Math.max(1, activeFolder.episodes.length)).padStart(2, '0')}
-                </span>
+              {/* Row 2: Live mm:ss time + Zoom In/Out + Auto-Play toggle */}
+              <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-[#9A9890] tabular-nums min-w-0">
+                  <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#D4A24C]">
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>{formatElapsedTime(elapsedSec)}</span>
+                    {currentEpisode?.durationLabel && (
+                      <span className="text-[#9A9890] font-normal">
+                        / {currentEpisode.durationLabel}
+                      </span>
+                    )}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#F4F1EA]/85 font-medium truncate">
+                    {currentEpisode?.title || `ភាគ ${String(episodeIndex + 1).padStart(2, '0')}`}
+                  </span>
+                  <span aria-hidden="true" className="hidden sm:inline">·</span>
+                  <span className="hidden sm:inline text-[#9A9890]">{statusLabel}</span>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                  {/* Zoom In / Out controls */}
+                  <div className="inline-flex items-center bg-[#090A0D] border border-white/10 rounded-lg p-0.5">
+                    <button
+                      type="button"
+                      onClick={handleZoomOut}
+                      disabled={videoZoom <= ZOOM_STEPS[0]}
+                      title="បង្រួមវីដេអូ (Zoom Out)"
+                      aria-label="Zoom out"
+                      className="min-h-[30px] min-w-[30px] rounded-md hover:bg-white/10 disabled:opacity-30 text-[#F4F1EA] flex items-center justify-center transition-colors"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetZoom}
+                      title="កំណត់ទំហំដើម 100%"
+                      className="min-h-[30px] px-1.5 text-[11px] font-mono tabular-nums text-[#F4F1EA] hover:text-[#D4A24C] transition-colors"
+                    >
+                      {Math.round(videoZoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleZoomIn}
+                      disabled={videoZoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+                      title="ពង្រីកវីដេអូ (Zoom In)"
+                      aria-label="Zoom in"
+                      className="min-h-[30px] min-w-[30px] rounded-md hover:bg-white/10 disabled:opacity-30 text-[#F4F1EA] flex items-center justify-center transition-colors"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Auto-Play / Auto-Next toggle */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoPlay((prev) => {
+                        const next = !prev;
+                        onNotify(
+                          next
+                            ? 'បានបើកការចាក់ភាគបន្ទាប់ដោយស្វ័យប្រវត្ត។'
+                            : 'បានបិទការចាក់ដោយស្វ័យប្រវត្ត។',
+                          'info'
+                        );
+                        return next;
+                      });
+                    }}
+                    title="ចាក់វីដេអូ និងភាគបន្ទាប់ដោយស្វ័យប្រវត្ត"
+                    className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+                      autoPlay
+                        ? 'bg-[#D4A24C]/15 border-[#D4A24C]/50 text-[#D4A24C]'
+                        : 'bg-[#090A0D] border-white/10 text-[#9A9890] hover:text-[#F4F1EA]'
+                    }`}
+                  >
+                    <Repeat className="w-3.5 h-3.5 shrink-0" />
+                    <span>ស្វ័យប្រវត្ត</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -689,11 +1011,7 @@ export function PlayerView({
                   <button
                     key={ep.id}
                     type="button"
-                    onClick={() => {
-                      setEpisodeIndex(idx);
-                      setSourceMode('episode');
-                      setAutoNextPrompt(false);
-                    }}
+                    onClick={() => handleSelectEpisode(idx)}
                     className={`w-full min-h-[48px] px-3 py-2.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
                       active
                         ? 'bg-[#D4A24C]/15 border border-[#D4A24C]/40 text-[#F4F1EA]'
