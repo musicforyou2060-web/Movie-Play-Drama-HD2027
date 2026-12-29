@@ -108,6 +108,33 @@ import { DeviceChangeOtpModal } from './components/DeviceChangeOtpModal';
 
 type ToastState = { message: string; tone: 'info' | 'success' | 'error' } | null;
 
+const CACHED_PROFILE_KEY = 'kdv_cached_profile_v1';
+
+function readCachedProfile(expectedUid?: string): UserProfile | null {
+  try {
+    const raw = localStorage.getItem(CACHED_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserProfile;
+    if (!parsed || typeof parsed.uid !== 'string' || !parsed.uid) return null;
+    if (expectedUid && parsed.uid !== expectedUid) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedProfile(profile: UserProfile | null) {
+  try {
+    if (!profile) {
+      localStorage.removeItem(CACHED_PROFILE_KEY);
+      return;
+    }
+    localStorage.setItem(CACHED_PROFILE_KEY, JSON.stringify(profile));
+  } catch {
+    // Ignore storage errors in restricted iframes
+  }
+}
+
 const EMPTY_VAULT: VaultState = {
   settings: DEFAULT_APP_SETTINGS,
   folders: [],
@@ -295,11 +322,18 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
+        // Instantly restore remembered profile snapshot so refresh never flashes login prompt
+        const cached = readCachedProfile(user.uid);
+        if (cached) {
+          setCurrentProfile((prev) => (prev?.uid === user.uid ? prev : cached));
+        }
+        setAuthReady(true);
         try {
           const profile = await ensureUserProfile(user, {
             referredBy: inviteParams.refCode || '',
           });
           setCurrentProfile(profile);
+          writeCachedProfile(profile);
         } catch (err) {
           if (isTransientFirestoreOfflineError(err)) {
             console.warn('Firestore temporarily offline during profile load; waiting for live reconnect.');
@@ -310,8 +344,9 @@ export default function App() {
         }
       } else {
         setCurrentProfile(null);
+        writeCachedProfile(null);
+        setAuthReady(true);
       }
-      setAuthReady(true);
     });
     return () => unsub();
   }, [inviteParams.refCode, notify]);
@@ -365,7 +400,9 @@ export default function App() {
       doc(db, 'users', uid),
       (snap) => {
         if (snap.exists()) {
-          setCurrentProfile(snap.data() as UserProfile);
+          const latest = snap.data() as UserProfile;
+          setCurrentProfile(latest);
+          writeCachedProfile(latest);
         }
       },
       (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
@@ -781,6 +818,7 @@ export default function App() {
     await signOut(auth);
     lastBoundCheckKeyRef.current = '';
     lastKeyValidationSigRef.current = '';
+    writeCachedProfile(null);
     setCurrentProfile(null);
     setDeviceBindingState('CHECKING');
     setBoundDeviceLabel('');
@@ -1188,9 +1226,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className="min-h-[38px] px-4 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              disabled={!authReady}
+              className="min-h-[38px] px-4 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] disabled:opacity-70 text-[#090A0D] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
             >
-              {currentProfile ? currentProfile.displayName.slice(0, 14) : 'ចូល / ចុះឈ្មោះ'}
+              {!authReady
+                ? 'កំពុងផ្ទុក...'
+                : currentProfile
+                ? currentProfile.displayName.slice(0, 14)
+                : firebaseUser
+                ? (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'គណនី').slice(0, 14)
+                : 'ចូល / ចុះឈ្មោះ'}
             </button>
           </div>
         </div>
@@ -1531,7 +1576,14 @@ export default function App() {
         )}
 
         {/* Protected User Views */}
-        {activeTab !== 'home' && activeTab !== 'admin' && !currentProfile && (
+        {activeTab !== 'home' && activeTab !== 'admin' && (!authReady || (firebaseUser && !currentProfile)) && (
+          <div className="max-w-md mx-auto mt-10 bg-[#111318] border border-white/10 rounded-xl p-8 text-center space-y-3">
+            <div className="w-7 h-7 rounded-full border-2 border-[#D4A24C]/30 border-t-[#D4A24C] animate-spin mx-auto" />
+            <p className="text-sm text-[#9A9890]">កំពុងភ្ជាប់គណនីដែលបានចងចាំ...</p>
+          </div>
+        )}
+
+        {activeTab !== 'home' && activeTab !== 'admin' && authReady && !firebaseUser && !currentProfile && (
           <div className="max-w-md mx-auto mt-10 bg-[#111318] border border-white/10 rounded-xl p-8 text-center space-y-4">
             <Lock className="w-9 h-9 text-[#D4A24C] mx-auto" strokeWidth={1.5} />
             <h2 className="text-xl font-bold text-[#F4F1EA]">សូមចូលគណនីជាមុនសិន</h2>

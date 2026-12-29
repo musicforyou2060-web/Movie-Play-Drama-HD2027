@@ -33,6 +33,18 @@ type AspectMode = '16:9' | '4:3' | 'full';
 const ZOOM_STEPS = [0.85, 1, 1.15, 1.3, 1.5, 1.75, 2];
 const AUTO_NEXT_COUNTDOWN_SEC = 5;
 const PREFS_KEY = 'kdv_player_prefs_v1';
+const WATERMARK_INTERVAL_MS = 60_000;
+
+// Subtle lower-area safe positions (starts lower-center, never collides with top-right logo)
+const BRAND_WATERMARK_POSITIONS: ReadonlyArray<{ left: string; bottom: string }> = [
+  { left: '50%', bottom: '12%' },
+  { left: '26%', bottom: '14%' },
+  { left: '74%', bottom: '14%' },
+  { left: '50%', bottom: '22%' },
+  { left: '30%', bottom: '24%' },
+  { left: '70%', bottom: '24%' },
+  { left: '50%', bottom: '16%' },
+];
 
 function formatElapsedTime(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -113,6 +125,7 @@ export function PlayerView({
   const [isStopped, setIsStopped] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [brandWatermarkIdx, setBrandWatermarkIdx] = useState(0);
 
   const pendingAutoStartRef = useRef(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -227,6 +240,24 @@ export function PlayerView({
     }, 1000);
     return () => window.clearTimeout(id);
   }, [autoNextCountdown, autoPlay, hasNextEpisode, isActuallyPlaying, onNotify]);
+
+  // Randomly reposition subtle website-name copyright mark every 1 minute while video/folder is active
+  const showBrandWatermark =
+    !maintenanceLocked &&
+    ((sourceMode === 'episode' && isActuallyPlaying) || (sourceMode === 'folder' && Boolean(activeFolder?.driveFolderId)));
+
+  useEffect(() => {
+    if (!showBrandWatermark) return;
+    const id = window.setInterval(() => {
+      setBrandWatermarkIdx((prev) => {
+        if (BRAND_WATERMARK_POSITIONS.length <= 1) return 0;
+        let next = Math.floor(Math.random() * BRAND_WATERMARK_POSITIONS.length);
+        if (next === prev) next = (prev + 1) % BRAND_WATERMARK_POSITIONS.length;
+        return next;
+      });
+    }, WATERMARK_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [showBrandWatermark]);
 
   // Best-effort Anti-Copy / Anti-Download keyboard protection + Escape exits CSS fullscreen
   useEffect(() => {
@@ -734,6 +765,19 @@ export function PlayerView({
                   </p>
                 </div>
               </div>
+            )}
+
+            {showBrandWatermark && isAccessAllowed && settings.appName && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute z-20 -translate-x-1/2 text-[11px] sm:text-xs font-medium tracking-wide text-white/40 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] whitespace-nowrap transition-all duration-700 ease-in-out"
+                style={{
+                  left: BRAND_WATERMARK_POSITIONS[brandWatermarkIdx]?.left || '50%',
+                  bottom: BRAND_WATERMARK_POSITIONS[brandWatermarkIdx]?.bottom || '12%',
+                }}
+              >
+                {settings.appName}
+              </span>
             )}
 
             {autoNextCountdown !== null && hasNextEpisode && isAccessAllowed && (

@@ -1,9 +1,12 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserPopupRedirectResolver,
   browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
   setPersistence,
   type Auth,
 } from 'firebase/auth';
@@ -84,11 +87,18 @@ let functionsInstance: Functions | null = null;
 
 if (isFirebaseConfigured) {
   appInstance = getApps().length ? getApps()[0] : initializeApp(resolvedConfig);
-  authInstance = getAuth(appInstance);
-  // Keep user sessions permanently remembered across refreshes & browser restarts
-  setPersistence(authInstance, browserLocalPersistence).catch(() => {
-    // Ignore persistence errors in restricted browser storage contexts
-  });
+  try {
+    authInstance = initializeAuth(appInstance, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    authInstance = getAuth(appInstance);
+    // Keep user sessions permanently remembered across refreshes & browser restarts
+    setPersistence(authInstance, browserLocalPersistence).catch(() => {
+      // Ignore persistence errors in restricted browser storage contexts
+    });
+  }
   try {
     const firestoreSettings = {
       ...(typeof window !== 'undefined'
