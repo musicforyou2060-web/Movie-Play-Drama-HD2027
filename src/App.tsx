@@ -22,6 +22,10 @@ import {
   Wrench,
   AlertTriangle,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Phone,
+  Send,
 } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
@@ -71,7 +75,14 @@ import {
   formatUsd,
   parseInviteParams,
 } from './lib/driveUtils';
-import { DEFAULT_APP_SETTINGS, HERO_BANNER_IMAGE } from './lib/defaults';
+import {
+  DEFAULT_APP_SETTINGS,
+  HERO_BANNER_IMAGE,
+  SUPPORT_PHONE_NUMBER,
+  SUPPORT_PHONE_TEL,
+  SUPPORT_TELEGRAM_DISPLAY,
+  SUPPORT_TELEGRAM_URL,
+} from './lib/defaults';
 import {
   DEVICE_CHANGE_COOLDOWN_MS,
   approvePaymentTx,
@@ -105,6 +116,7 @@ import { AdminAccessGate } from './components/AdminAccessGate';
 import { AuthGateModal } from './components/AuthGateModal';
 import { DeviceBlockedScreen } from './components/DeviceBlockedScreen';
 import { DeviceChangeOtpModal } from './components/DeviceChangeOtpModal';
+import { SupportCard } from './components/SupportCard';
 
 type ToastState = { message: string; tone: 'info' | 'success' | 'error' } | null;
 
@@ -1134,7 +1146,35 @@ export default function App() {
     });
   }, [visibleFolders, genreFilter, searchQuery]);
 
-  const featuredFolder = visibleFolders.find((f) => f.featured) || visibleFolders[0] || null;
+  const featuredFolders = useMemo(() => {
+    const pinned = visibleFolders.filter((f) => f.featured);
+    const rest = visibleFolders.filter((f) => !f.featured);
+    return [...pinned, ...rest].slice(0, 6);
+  }, [visibleFolders]);
+
+  const [featuredIdx, setFeaturedIdx] = useState(0);
+  const heroSwipeStartXRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (featuredIdx >= featuredFolders.length) {
+      setFeaturedIdx(0);
+    }
+  }, [featuredIdx, featuredFolders.length]);
+
+  const safeFeaturedIdx =
+    featuredFolders.length > 0 ? featuredIdx % featuredFolders.length : 0;
+  const featuredFolder = featuredFolders[safeFeaturedIdx] || null;
+
+  const handleFeaturedPrev = () => {
+    if (featuredFolders.length <= 1) return;
+    setFeaturedIdx((prev) => (prev - 1 + featuredFolders.length) % featuredFolders.length);
+  };
+
+  const handleFeaturedNext = () => {
+    if (featuredFolders.length <= 1) return;
+    setFeaturedIdx((prev) => (prev + 1) % featuredFolders.length);
+  };
+
   const userTimer = formatCountdownKm(currentProfile?.expiresAt || 0, serverNowMs);
   const invitedCount = vault.users.filter((u) => currentProfile && u.referredBy === currentProfile.inviteCode).length;
 
@@ -1338,55 +1378,168 @@ export default function App() {
         {activeTab === 'home' && (
           <div className="max-w-7xl mx-auto space-y-10">
             {featuredFolder ? (
-              <section className="relative rounded-2xl overflow-hidden border border-white/10 bg-[#0D0F14]">
-                {/* Soft blurred cinema atmosphere behind the crisp uncropped featured poster */}
+              <section
+                className="relative rounded-2xl overflow-hidden border border-white/10 bg-[#0D0F14] touch-pan-y"
+                onTouchStart={(e) => {
+                  heroSwipeStartXRef.current = e.touches[0]?.clientX ?? null;
+                }}
+                onTouchEnd={(e) => {
+                  const startX = heroSwipeStartXRef.current;
+                  heroSwipeStartXRef.current = null;
+                  if (startX === null || featuredFolders.length <= 1) return;
+                  const endX = e.changedTouches[0]?.clientX ?? startX;
+                  const delta = endX - startX;
+                  if (Math.abs(delta) >= 42) {
+                    if (delta < 0) handleFeaturedNext();
+                    else handleFeaturedPrev();
+                  }
+                }}
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse') {
+                    heroSwipeStartXRef.current = e.clientX;
+                  }
+                }}
+                onPointerUp={(e) => {
+                  if (e.pointerType !== 'mouse') return;
+                  const startX = heroSwipeStartXRef.current;
+                  heroSwipeStartXRef.current = null;
+                  if (startX === null || featuredFolders.length <= 1) return;
+                  const delta = e.clientX - startX;
+                  if (Math.abs(delta) >= 50) {
+                    if (delta < 0) handleFeaturedNext();
+                    else handleFeaturedPrev();
+                  }
+                }}
+              >
+                {/* Soft blurred cinema atmosphere behind the crisp uncropped featured posters */}
                 <PosterImage
                   src={featuredFolder.thumbnailUrl || HERO_BANNER_IMAGE}
                   alt=""
                   className="absolute inset-0 w-full h-full opacity-25 blur-2xl scale-110 pointer-events-none"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/75 to-[#090A0D]/55" />
+                <div className="absolute inset-0 bg-gradient-to-b from-[#090A0D]/70 via-[#090A0D]/60 to-[#090A0D]/95" />
 
-                <div className="relative z-10 p-4 sm:p-8 flex flex-col sm:flex-row items-center sm:items-end gap-5 sm:gap-8">
-                  {/* Complete, uncropped, uncovered Featured Thumbnail */}
-                  <button
-                    type="button"
-                    onClick={() => openFolderPlayer(featuredFolder)}
-                    className="w-full max-w-[260px] sm:w-[210px] md:w-[240px] shrink-0 rounded-xl overflow-hidden border border-white/15 bg-[#090A0D] shadow-[0_16px_40px_rgba(0,0,0,0.65)] hover:border-[#D4A24C]/60 transition-colors"
-                  >
-                    <PosterImage
-                      src={featuredFolder.thumbnailUrl || HERO_BANNER_IMAGE}
-                      alt={featuredFolder.khmerTitle}
-                      title={featuredFolder.khmerTitle}
-                      fit="contain"
-                      className="w-full h-auto max-h-[380px]"
-                    />
-                  </button>
+                <div className="relative z-10 px-4 sm:px-8 py-6 sm:py-9 flex flex-col items-center text-center space-y-5 sm:space-y-6">
+                  {/* Interactive 2-3+ Thumbnail Showcase Strip (Tap or Swipe to switch) */}
+                  <div className="relative w-full max-w-3xl flex items-center justify-center sm:gap-5 px-1 sm:px-0">
+                    {featuredFolders.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={handleFeaturedPrev}
+                        aria-label="រឿងមុន"
+                        className="absolute left-0 top-1/2 -translate-y-1/2 sm:static sm:translate-y-0 w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[#111318]/90 hover:bg-[#171A21] border border-white/15 text-[#F4F1EA] flex items-center justify-center shrink-0 transition-colors z-20 shadow-lg"
+                      >
+                        <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </button>
+                    )}
 
-                  <div className="flex-1 w-full text-center sm:text-left space-y-3 sm:space-y-4">
-                    <div className="flex items-center justify-center sm:justify-start gap-2 text-xs text-[#D4A24C]">
-                      <span>រឿងពិសេស</span>
+                    <div className="flex items-center justify-center gap-2 sm:gap-4 py-1 overflow-visible">
+                      {(() => {
+                        const count = featuredFolders.length;
+                        const indices =
+                          count === 1
+                            ? [0]
+                            : count === 2
+                            ? [0, 1]
+                            : [
+                                (safeFeaturedIdx - 1 + count) % count,
+                                safeFeaturedIdx,
+                                (safeFeaturedIdx + 1) % count,
+                              ];
+                        return indices.map((idx) => {
+                          const item = featuredFolders[idx];
+                          const isActive = idx === safeFeaturedIdx;
+                          return (
+                            <button
+                              key={`${item.id}-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                if (isActive) {
+                                  openFolderPlayer(item);
+                                } else {
+                                  setFeaturedIdx(idx);
+                                }
+                              }}
+                              aria-label={item.khmerTitle || item.title}
+                              className={`relative rounded-xl overflow-hidden bg-[#090A0D] transition-all duration-300 shrink-0 ${
+                                isActive
+                                  ? 'w-[136px] sm:w-[190px] md:w-[215px] aspect-[3/4] border-2 border-[#D4A24C] shadow-[0_16px_40px_rgba(212,162,76,0.22)] z-10 scale-100 opacity-100'
+                                  : 'w-[82px] sm:w-[145px] md:w-[165px] aspect-[3/4] border border-white/15 opacity-65 hover:opacity-95 scale-95'
+                              }`}
+                            >
+                              <PosterImage
+                                src={item.thumbnailUrl || HERO_BANNER_IMAGE}
+                                alt={item.khmerTitle}
+                                title={item.khmerTitle}
+                                fit="contain"
+                                className="w-full h-full"
+                              />
+                            </button>
+                          );
+                        });
+                      })()}
+                    </div>
+
+                    {featuredFolders.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={handleFeaturedNext}
+                        aria-label="រឿងបន្ទាប់"
+                        className="absolute right-0 top-1/2 -translate-y-1/2 sm:static sm:translate-y-0 w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[#111318]/90 hover:bg-[#171A21] border border-white/15 text-[#F4F1EA] flex items-center justify-center shrink-0 transition-colors z-20 shadow-lg"
+                      >
+                        <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Pagination dots for quick tap/swipe indicator */}
+                  {featuredFolders.length > 1 && (
+                    <div className="flex items-center justify-center gap-1.5">
+                      {featuredFolders.map((item, idx) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setFeaturedIdx(idx)}
+                          aria-label={`ជ្រើស ${item.khmerTitle || item.title}`}
+                          className={`h-1.5 rounded-full transition-all ${
+                            idx === safeFeaturedIdx
+                              ? 'w-6 bg-[#D4A24C]'
+                              : 'w-1.5 bg-white/25 hover:bg-white/45'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Centered Drama Title, Metadata & Action Buttons */}
+                  <div className="w-full max-w-2xl mx-auto flex flex-col items-center text-center space-y-3">
+                    <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-[#D4A24C]">
+                      <span>{featuredFolder.featured ? 'រឿងពិសេស' : 'រឿងពេញនិយម'}</span>
                       <span aria-hidden="true">·</span>
                       <span>{featuredFolder.genre}</span>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{featuredFolder.episodes.length} ភាគ</span>
                     </div>
-                    <h1 className="text-2xl sm:text-4xl lg:text-5xl font-bold text-[#F4F1EA] leading-tight [text-wrap:balance]">
+
+                    <h1 className="text-2xl sm:text-4xl lg:text-[2.75rem] font-bold text-[#F4F1EA] leading-tight [text-wrap:balance]">
                       {featuredFolder.khmerTitle || featuredFolder.title}
                     </h1>
+
                     {featuredFolder.englishTitle && (
                       <p className="text-xs sm:text-sm text-[#9A9890]">{featuredFolder.englishTitle}</p>
                     )}
+
                     {featuredFolder.synopsis && (
-                      <p className="text-xs sm:text-sm md:text-base text-[#F4F1EA]/80 leading-relaxed max-w-xl mx-auto sm:mx-0">
+                      <p className="text-xs sm:text-sm text-[#F4F1EA]/80 leading-relaxed max-w-xl mx-auto line-clamp-2">
                         {featuredFolder.synopsis}
                       </p>
                     )}
-                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 pt-1">
+
+                    <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                       <button
                         type="button"
                         onClick={() => openFolderPlayer(featuredFolder)}
-                        className="min-h-[46px] px-6 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 transition-colors"
+                        className="min-h-[46px] px-6 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 transition-colors shadow-[0_8px_24px_rgba(212,162,76,0.25)]"
                       >
                         <Play className="w-4 h-4 fill-current" />
                         <span>{currentProfile ? 'ទស្សនាឥឡូវ' : 'ចូលដើម្បីទស្សនា'}</span>
@@ -1594,6 +1747,8 @@ export default function App() {
                 )}
               </section>
             )}
+
+            <SupportCard onNotify={notify} />
           </div>
         )}
 
@@ -1752,8 +1907,26 @@ export default function App() {
       </main>
 
       <footer className="hidden lg:block border-t border-white/10 py-6 px-6 text-xs text-[#9A9890]">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
           <span>© {new Date().getFullYear()} {vault.settings.appName}</span>
+          <div className="flex items-center gap-5">
+            <a
+              href={SUPPORT_TELEGRAM_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 text-sky-300 hover:underline font-mono"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{SUPPORT_TELEGRAM_DISPLAY}</span>
+            </a>
+            <a
+              href={SUPPORT_PHONE_TEL}
+              className="flex items-center gap-1.5 text-[#D4A24C] hover:underline font-mono tabular-nums"
+            >
+              <Phone className="w-3.5 h-3.5" />
+              <span>{SUPPORT_PHONE_NUMBER}</span>
+            </a>
+          </div>
         </div>
       </footer>
 

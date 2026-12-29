@@ -32,6 +32,7 @@ import {
   readAndCompressImageAsDataUrl,
 } from '../lib/driveUtils';
 import { KhqrPanel } from './KhqrPanel';
+import { SupportCard } from './SupportCard';
 
 interface RedeemAndTimerViewProps {
   mode: 'redeem' | 'timer';
@@ -642,6 +643,8 @@ export function RedeemAndTimerView({
           )}
         </div>
       </div>
+
+      <SupportCard variant="compact" onNotify={onNotify} />
     </div>
   );
 }

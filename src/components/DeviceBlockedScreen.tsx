@@ -1,5 +1,6 @@
 import { ShieldAlert, Smartphone, LogOut, RefreshCw, Mail, Clock } from 'lucide-react';
 import { formatDateKm } from '../lib/driveUtils';
+import { SupportCard } from './SupportCard';
 
 interface DeviceBlockedScreenProps {
   userEmail: string;
@@ -120,6 +121,8 @@ export function DeviceBlockedScreen({
           <span>ចាកចេញ</span>
         </button>
       </div>
+
+      <SupportCard variant="compact" />
     </div>
   );
 }

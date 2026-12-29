@@ -8,6 +8,7 @@ import type {
 } from '../types/vault';
 import { formatDateKm, formatUsd, readAndCompressImageAsDataUrl } from '../lib/driveUtils';
 import { KhqrPanel } from './KhqrPanel';
+import { SupportCard } from './SupportCard';
 
 interface WalletViewProps {
   currentUser: UserProfile;
@@ -324,6 +325,8 @@ export function WalletView({
           )}
         </div>
       </div>
+
+      <SupportCard variant="compact" onNotify={onNotify} />
     </div>
   );
 }
