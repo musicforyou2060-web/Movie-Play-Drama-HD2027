@@ -190,7 +190,7 @@ export function RedeemAndTimerView({
     s === 'APPROVED' ? 'បានអនុម័ត' : s === 'REJECTED' ? 'បានបដិសេធ' : 'កំពុងរង់ចាំ';
 
   const deviceStatusText =
-    deviceBindingState === 'BYPASS_ADMIN'
+    currentUser.role === 'ADMIN' || deviceBindingState === 'BYPASS_ADMIN'
       ? 'Admin (Multi-Device)'
       : deviceBindingState === 'BOUND_THIS_DEVICE'
       ? deviceLabel || 'ឧបករណ៍នេះ (Bound)'

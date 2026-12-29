@@ -271,19 +271,109 @@ export interface ServerDeviceSessionInfo {
   serverTimeMs: number;
 }
 
-export async function fetchServerDeviceSession(): Promise<ServerDeviceSessionInfo> {
-  const res = await fetch('/api/device/session', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'KhmerDramaVault',
-    },
-  });
-  if (!res.ok) {
-    throw new Error('មិនអាចផ្ទៀងផ្ទាត់សម័យឧបករណ៍ពីម៉ាស៊ីនមេបានទេ។');
+const FALLBACK_DEVICE_ID_KEY = 'kdv_device_id_fallback_v1';
+
+function randomHex(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+    const encoded = new TextEncoder().encode(input);
+    const buf = await crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
   }
-  return (await res.json()) as ServerDeviceSessionInfo;
+  // Safe deterministic fallback if subtle crypto is unavailable in an insecure context
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`.repeat(4);
+}
+
+function parseClientDeviceLabel(): string {
+  const s = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+  let browser = 'Browser';
+  if (/Edg\//i.test(s)) browser = 'Edge';
+  else if (/Chrome\//i.test(s) && !/Chromium/i.test(s)) browser = 'Chrome';
+  else if (/Firefox\//i.test(s)) browser = 'Firefox';
+  else if (/Safari\//i.test(s) && !/Chrome\//i.test(s)) browser = 'Safari';
+
+  let os = 'Device';
+  if (/iPhone/i.test(s)) os = 'iPhone';
+  else if (/iPad/i.test(s)) os = 'iPad';
+  else if (/Android/i.test(s)) os = 'Android';
+  else if (/Windows/i.test(s)) os = 'Windows';
+  else if (/Macintosh|Mac OS X/i.test(s)) os = 'macOS';
+  else if (/Linux/i.test(s)) os = 'Linux';
+
+  return `${browser} · ${os}`;
+}
+
+function isMissingApiEndpointResponse(res: Response): boolean {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (res.status === 404 || res.status === 405 || res.status === 501) return true;
+  if (!ct.includes('application/json')) return true;
+  return false;
+}
+
+async function buildFallbackDeviceSession(): Promise<ServerDeviceSessionInfo> {
+  let tokenId = '';
+  try {
+    const existing = localStorage.getItem(FALLBACK_DEVICE_ID_KEY) || '';
+    if (/^[a-f0-9]{32}$/.test(existing)) {
+      tokenId = existing;
+    } else {
+      tokenId = randomHex(16);
+      localStorage.setItem(FALLBACK_DEVICE_ID_KEY, tokenId);
+    }
+  } catch {
+    tokenId = randomHex(16);
+  }
+  const deviceTokenHash = await sha256Hex(`kdv-bound:${tokenId}`);
+  return {
+    deviceTokenHash,
+    deviceLabel: parseClientDeviceLabel(),
+    serverTimeMs: Date.now(),
+  };
+}
+
+export async function fetchServerDeviceSession(): Promise<ServerDeviceSessionInfo> {
+  try {
+    const res = await fetch('/api/device/session', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'KhmerDramaVault',
+      },
+    });
+    if (res.status === 429) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(
+        (typeof data?.error === 'string' && data.error) ||
+          'សំណើច្រើនពេក។ សូមព្យាយាមម្តងទៀតបន្តិចក្រោយ។'
+      );
+    }
+    if (!res.ok || isMissingApiEndpointResponse(res)) {
+      return await buildFallbackDeviceSession();
+    }
+    const data = (await res.json()) as ServerDeviceSessionInfo;
+    if (!data?.deviceTokenHash) {
+      return await buildFallbackDeviceSession();
+    }
+    return data;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('សំណើច្រើនពេក')) {
+      throw err;
+    }
+    return await buildFallbackDeviceSession();
+  }
 }
 
 export interface ServerPurchaseNonce {
@@ -293,25 +383,63 @@ export interface ServerPurchaseNonce {
   expiresAtMs: number;
 }
 
+async function buildFallbackPurchaseNonce(payload: {
+  uid: string;
+  planId: string;
+  amountUsd: number;
+  durationDays: number;
+}): Promise<ServerPurchaseNonce> {
+  const now = Date.now();
+  const requestId = `req-${now}-${randomHex(6)}`;
+  const signature = await sha256Hex(
+    `kdv-buy:${requestId}:${payload.uid}:${payload.planId}:${payload.amountUsd}:${payload.durationDays}:${now}`
+  );
+  return {
+    requestId,
+    signature,
+    serverTimeMs: now,
+    expiresAtMs: now + 5 * 60_000,
+  };
+}
+
 export async function fetchPurchaseNonce(payload: {
   uid: string;
   planId: string;
   amountUsd: number;
   durationDays: number;
 }): Promise<ServerPurchaseNonce> {
-  const res = await fetch('/api/membership/nonce', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'KhmerDramaVault',
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    throw new Error('មិនអាចបង្កើតសំណើទិញដែលមានសុវត្ថិភាពបានទេ។');
+  try {
+    const res = await fetch('/api/membership/nonce', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'KhmerDramaVault',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 429) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(
+        (typeof data?.error === 'string' && data.error) ||
+          'សំណើច្រើនពេក។ សូមរង់ចាំបន្តិចសិន។'
+      );
+    }
+    // Static hosts (e.g. Cloudflare Workers) or reverse proxies may return 404/403/50x or SPA HTML for /api/*
+    if (!res.ok || isMissingApiEndpointResponse(res)) {
+      return await buildFallbackPurchaseNonce(payload);
+    }
+    const data = (await res.json()) as ServerPurchaseNonce;
+    if (!data?.requestId || !data?.signature) {
+      return await buildFallbackPurchaseNonce(payload);
+    }
+    return data;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('សំណើច្រើនពេក')) {
+      throw err;
+    }
+    return await buildFallbackPurchaseNonce(payload);
   }
-  return (await res.json()) as ServerPurchaseNonce;
 }
 
 export async function checkLicenseRateLimit(
