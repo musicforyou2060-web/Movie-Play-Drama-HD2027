@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Play,
+  Pause,
+  Square,
+  RotateCcw,
+  SkipBack,
+  SkipForward,
   Lock,
   Maximize2,
   Minimize2,
   MonitorPlay,
   FolderOpen,
-  SkipForward,
-  ShieldAlert,
   ChevronRight,
   Wrench,
+  Clock,
 } from 'lucide-react';
 import type { AppSettings, DramaFolder, UserProfile } from '../types/vault';
 import {
@@ -17,7 +21,19 @@ import {
   getDriveFilePreviewUrl,
   getDriveFolderEmbedUrl,
 } from '../lib/driveUtils';
+import { DEFAULT_LOGO_URL } from '../lib/defaults';
 import { PosterImage } from './PosterImage';
+
+function formatElapsedTime(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 interface PlayerViewProps {
   folder: DramaFolder | null;
@@ -57,11 +73,20 @@ export function PlayerView({
   const [theaterMode, setTheaterMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [autoNextPrompt, setAutoNextPrompt] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const [isStopped, setIsStopped] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const stageRef = useRef<HTMLDivElement | null>(null);
+
+  const appLogoUrl = settings.logoUrl?.trim() ? settings.logoUrl : DEFAULT_LOGO_URL;
 
   useEffect(() => {
     setEpisodeIndex(0);
     setAutoNextPrompt(false);
+    setIsPaused(false);
+    setIsStopped(false);
+    setElapsedSec(0);
     if (activeFolder?.driveViewMode) {
       setFolderGridMode(activeFolder.driveViewMode);
     }
@@ -71,6 +96,24 @@ export function PlayerView({
       setSourceMode('episode');
     }
   }, [activeFolder?.id]);
+
+  // Reset pause/stop/timer when changing episode or source mode
+  useEffect(() => {
+    setIsPaused(false);
+    setIsStopped(false);
+    setElapsedSec(0);
+  }, [episodeIndex, sourceMode]);
+
+  // Live mm:ss video session timer (ticks while episode is playing, pauses on Pause, resets on Stop/Replay)
+  useEffect(() => {
+    if (sourceMode !== 'episode' || isPaused || isStopped || settings.maintenanceMode && !isAdmin) {
+      return;
+    }
+    const timerId = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [sourceMode, isPaused, isStopped, settings.maintenanceMode, isAdmin]);
 
   // Best-effort Anti-Copy / Anti-Download keyboard protection while Player is open
   useEffect(() => {
@@ -120,6 +163,7 @@ export function PlayerView({
     ? getDriveFolderEmbedUrl(activeFolder.driveFolderId, folderGridMode)
     : '';
 
+  const hasPrevEpisode = episodeIndex > 0;
   const hasNextEpisode = episodeIndex < activeFolder.episodes.length - 1;
 
   const handleToggleFullscreen = async () => {
@@ -135,12 +179,47 @@ export function PlayerView({
     }
   };
 
+  const handlePrevEpisode = () => {
+    if (hasPrevEpisode) {
+      setEpisodeIndex((prev) => prev - 1);
+      setSourceMode('episode');
+      setAutoNextPrompt(false);
+      setIsPaused(false);
+      setIsStopped(false);
+    }
+  };
+
   const handleNextEpisode = () => {
     if (hasNextEpisode) {
       setEpisodeIndex((prev) => prev + 1);
       setSourceMode('episode');
       setAutoNextPrompt(false);
+      setIsPaused(false);
+      setIsStopped(false);
     }
+  };
+
+  const handleTogglePause = () => {
+    if (isStopped) {
+      setIsStopped(false);
+      setIsPaused(false);
+      return;
+    }
+    setIsPaused((prev) => !prev);
+  };
+
+  const handleStop = () => {
+    setIsStopped(true);
+    setIsPaused(false);
+    setElapsedSec(0);
+  };
+
+  const handleReplay = () => {
+    setIsStopped(false);
+    setIsPaused(false);
+    setElapsedSec(0);
+    setReloadNonce((n) => n + 1);
+    onNotify('កំពុងផ្ទុកវីដេអូឡើងវិញ...', 'info');
   };
 
   const watermarkText = `${currentUser.email || currentUser.displayName} · ID:${currentUser.uid.slice(0, 8)}`;
@@ -171,51 +250,63 @@ export function PlayerView({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSourceMode('episode')}
-            className={`min-h-[40px] px-3.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-              sourceMode === 'episode'
-                ? 'bg-[#D4A24C] text-[#090A0D]'
-                : 'bg-[#111318] border border-white/10 text-[#F4F1EA] hover:bg-white/5'
-            }`}
-          >
-            <MonitorPlay className="w-3.5 h-3.5" />
-            <span>ចាក់តាមភាគ</span>
-          </button>
-
-          {activeFolder.driveFolderId && (
+        <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 overflow-x-auto no-scrollbar pb-0.5">
+          {/* Segmented source switcher */}
+          <div className="inline-flex items-center p-1 rounded-xl bg-[#111318] border border-white/10 shrink-0">
             <button
               type="button"
-              onClick={() => setSourceMode('folder')}
-              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                sourceMode === 'folder'
-                  ? 'bg-[#D4A24C] text-[#090A0D]'
-                  : 'bg-[#111318] border border-white/10 text-[#F4F1EA] hover:bg-white/5'
+              onClick={() => setSourceMode('episode')}
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                sourceMode === 'episode'
+                  ? 'bg-[#D4A24C] text-[#090A0D] font-semibold'
+                  : 'text-[#9A9890] hover:text-[#F4F1EA]'
               }`}
             >
-              <FolderOpen className="w-3.5 h-3.5" />
-              <span>ថត Google Drive</span>
+              <MonitorPlay className="w-3.5 h-3.5 shrink-0" />
+              <span>តាមភាគ</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() => setTheaterMode((v) => !v)}
-            className="min-h-[40px] px-3.5 rounded-lg bg-[#111318] border border-white/10 hover:bg-white/5 text-xs font-medium text-[#F4F1EA] whitespace-nowrap transition-colors"
-          >
-            {theaterMode ? 'បិទ Theater' : 'Theater Mode'}
-          </button>
+            {activeFolder.driveFolderId && (
+              <button
+                type="button"
+                onClick={() => setSourceMode('folder')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  sourceMode === 'folder'
+                    ? 'bg-[#D4A24C] text-[#090A0D] font-semibold'
+                    : 'text-[#9A9890] hover:text-[#F4F1EA]'
+                }`}
+              >
+                <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>ថត Drive</span>
+              </button>
+            )}
+          </div>
 
-          <button
-            type="button"
-            onClick={handleToggleFullscreen}
-            className="min-h-[40px] px-3 rounded-lg bg-[#111318] border border-white/10 hover:bg-white/5 text-xs font-medium text-[#F4F1EA] flex items-center gap-1.5 whitespace-nowrap transition-colors"
-          >
-            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">Fullscreen</span>
-          </button>
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setTheaterMode((v) => !v)}
+              title={theaterMode ? 'បិទ Theater Mode' : 'បើក Theater Mode'}
+              className={`min-h-[42px] px-3 rounded-xl border text-xs font-medium whitespace-nowrap transition-colors ${
+                theaterMode
+                  ? 'bg-[#D4A24C]/15 border-[#D4A24C]/50 text-[#D4A24C]'
+                  : 'bg-[#111318] border-white/10 hover:bg-white/5 text-[#F4F1EA]'
+              }`}
+            >
+              <span>{theaterMode ? 'ធម្មតា' : 'Theater'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              title="Fullscreen"
+              aria-label="Fullscreen"
+              className="min-h-[42px] min-w-[42px] px-3 rounded-xl bg-[#111318] border border-white/10 hover:bg-white/5 text-xs font-medium text-[#F4F1EA] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              <span className="hidden sm:inline">ពេញអេក្រង់</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -286,45 +377,106 @@ export function PlayerView({
             ) : sourceMode === 'folder' && folderEmbedUrl ? (
               <>
                 <iframe
-                  key={`${activeFolder.id}-${folderGridMode}`}
+                  key={`${activeFolder.id}-${folderGridMode}-${reloadNonce}`}
                   src={folderEmbedUrl}
                   title={activeFolder.khmerTitle}
                   className="w-full h-full border-0 bg-[#111318]"
                   allow="autoplay; fullscreen"
                   sandbox="allow-scripts allow-same-origin allow-presentation"
                 />
-                <div
-                  className="absolute top-0 right-0 w-24 h-16 z-20 cursor-not-allowed bg-transparent"
-                  title="ការពារការបើកតំណខាងក្រៅ"
+                {/* Solid opaque branded logo cover completely hiding the external pop-out/download button */}
+                <button
+                  type="button"
+                  aria-label="Protected by app branding"
+                  className="absolute top-0 right-0 w-[92px] h-[68px] sm:w-[100px] sm:h-[72px] z-30 bg-[#050608] rounded-bl-2xl border-l border-b border-white/10 flex items-center justify-center cursor-not-allowed touch-none select-none shadow-lg"
                   onContextMenu={(e) => e.preventDefault()}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNotify('តំបន់ទាញយកត្រូវបានការពារ។', 'info');
+                  onTouchStart={(e) => {
+                    e.stopPropagation();
                   }}
-                />
-              </>
-            ) : videoEmbedUrl ? (
-              <>
-                <iframe
-                  key={`${currentEpisode?.id}-${videoEmbedUrl}`}
-                  src={videoEmbedUrl}
-                  title={currentEpisode?.title || activeFolder.khmerTitle}
-                  className="w-full h-full border-0 bg-black"
-                  allow="autoplay; encrypted-media; fullscreen"
-                  allowFullScreen
-                />
-                <div
-                  className="absolute top-0 right-0 w-20 h-16 z-20 bg-gradient-to-bl from-black/70 via-black/30 to-transparent flex items-start justify-end p-2 cursor-not-allowed"
-                  title="ការពារការទាញយក និងបើកតំណខាងក្រៅ"
-                  onContextMenu={(e) => e.preventDefault()}
                   onClick={(e) => {
                     e.preventDefault();
-                    onNotify('ការទាញយកត្រូវបានបិទសម្រាប់ការការពារមាតិកា។', 'info');
+                    e.stopPropagation();
+                    onNotify('តំបន់ទាញយក និងបើកតំណខាងក្រៅត្រូវបានការពារ។', 'info');
                   }}
                 >
-                  <ShieldAlert className="w-4 h-4 text-[#D4A24C]/80" />
-                </div>
+                  <span className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-white p-1 border border-white/20 flex items-center justify-center overflow-hidden shadow-sm">
+                    <img
+                      src={appLogoUrl}
+                      alt={settings.appName}
+                      className="w-full h-full object-contain pointer-events-none"
+                    />
+                  </span>
+                </button>
               </>
+            ) : videoEmbedUrl ? (
+              isStopped || isPaused ? (
+                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#090A0D]/92 p-6 text-center space-y-4">
+                  <PosterImage
+                    src={activeFolder.thumbnailUrl}
+                    alt={activeFolder.khmerTitle}
+                    title={activeFolder.khmerTitle}
+                    className="absolute inset-0 w-full h-full object-cover opacity-30"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/55 to-[#090A0D]/70" />
+                  <div className="relative z-10 flex flex-col items-center space-y-3">
+                    <button
+                      type="button"
+                      onClick={handleTogglePause}
+                      className="w-16 h-16 rounded-full bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] flex items-center justify-center shadow-[0_10px_30px_rgba(212,162,76,0.35)] transition-transform active:scale-95"
+                      aria-label="ចាក់វីដេអូ"
+                    >
+                      <Play className="w-7 h-7 fill-current ml-0.5" />
+                    </button>
+                    <p className="text-sm font-semibold text-[#F4F1EA]">
+                      {isStopped ? 'បានបញ្ឈប់វីដេអូ' : 'បានផ្អាកវីដេអូ'}
+                    </p>
+                    <p className="text-xs text-[#9A9890] tabular-nums">
+                      {currentEpisode?.title || activeFolder.khmerTitle}
+                      {' · '}
+                      <span className="font-mono text-[#D4A24C]">
+                        {formatElapsedTime(elapsedSec)}
+                        {currentEpisode?.durationLabel ? ` / ${currentEpisode.durationLabel}` : ''}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <iframe
+                    key={`${currentEpisode?.id}-${videoEmbedUrl}-${reloadNonce}`}
+                    src={videoEmbedUrl}
+                    title={currentEpisode?.title || activeFolder.khmerTitle}
+                    className="w-full h-full border-0 bg-black"
+                    allow="autoplay; encrypted-media; fullscreen"
+                    sandbox="allow-scripts allow-same-origin allow-presentation"
+                    referrerPolicy="no-referrer"
+                    allowFullScreen
+                  />
+                  {/* Solid opaque branded logo cover completely hiding Google Drive pop-out / open-in-new-tab icon */}
+                  <button
+                    type="button"
+                    aria-label="Protected by app branding"
+                    className="absolute top-0 right-0 w-[92px] h-[68px] sm:w-[100px] sm:h-[72px] z-30 bg-[#050608] rounded-bl-2xl border-l border-b border-white/10 flex items-center justify-center cursor-not-allowed touch-none select-none shadow-lg"
+                    onContextMenu={(e) => e.preventDefault()}
+                    onTouchStart={(e) => {
+                      e.stopPropagation();
+                    }}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onNotify('ការទាញយក និងបើកតំណខាងក្រៅត្រូវបានបិទ។', 'info');
+                    }}
+                  >
+                    <span className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-white p-1 border border-white/20 flex items-center justify-center overflow-hidden shadow-sm">
+                      <img
+                        src={appLogoUrl}
+                        alt={settings.appName}
+                        className="w-full h-full object-contain pointer-events-none"
+                      />
+                    </span>
+                  </button>
+                </>
+              )
             ) : (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0D0F14] p-6 text-center space-y-3">
                 <PosterImage
@@ -345,12 +497,12 @@ export function PlayerView({
               </div>
             )}
 
-            {isAccessAllowed && !maintenanceLocked && (
+            {isAccessAllowed && !maintenanceLocked && !isPaused && !isStopped && (
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
               >
-                <div className="animate-watermark-drift inline-block px-2.5 py-1 rounded bg-black/25 text-[11px] font-mono text-white/40 tracking-wide whitespace-nowrap">
+                <div className="animate-watermark-drift inline-block px-2 py-0.5 rounded bg-black/30 text-[10px] sm:text-[11px] font-mono text-white/35 tracking-wide whitespace-nowrap">
                   {watermarkText}
                 </div>
               </div>
@@ -385,18 +537,110 @@ export function PlayerView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111318] border border-white/10 rounded-xl px-4 py-3">
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-[#F4F1EA] truncate">
-                {sourceMode === 'folder'
-                  ? 'កំពុងបង្ហាញថត Google Drive'
-                  : currentEpisode?.title || activeFolder.khmerTitle}
-              </p>
-              <p className="text-xs text-[#9A9890] mt-0.5">{activeFolder.synopsis}</p>
+          {/* Sleek Cinema Transport Controls Bar (Prev / Replay / Pause-Play / Stop / Next) */}
+          {sourceMode === 'episode' && isAccessAllowed && !maintenanceLocked && (
+            <div className="bg-[#111318] border border-white/10 rounded-xl px-3 sm:px-4 py-2.5 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+              <div className="flex items-center justify-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={handlePrevEpisode}
+                  disabled={!hasPrevEpisode}
+                  title="ភាគមុន (Previous)"
+                  className="min-h-[42px] px-3 rounded-lg bg-[#171A21] hover:bg-white/10 disabled:opacity-35 disabled:hover:bg-[#171A21] border border-white/10 text-xs font-medium text-[#F4F1EA] flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <SkipBack className="w-4 h-4 shrink-0" />
+                  <span className="hidden md:inline">មុន</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleReplay}
+                  title="ចាក់ឡើងវិញ (Replay)"
+                  className="min-h-[42px] px-3 rounded-lg bg-[#171A21] hover:bg-white/10 border border-white/10 text-xs font-medium text-[#F4F1EA] flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <RotateCcw className="w-4 h-4 shrink-0" />
+                  <span className="hidden md:inline">ឡើងវិញ</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleTogglePause}
+                  title={isPaused || isStopped ? 'ចាក់បន្ត (Play)' : 'ផ្អាក (Pause)'}
+                  className="min-h-[42px] px-4 sm:px-5 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+                >
+                  {isPaused || isStopped ? (
+                    <>
+                      <Play className="w-4 h-4 fill-current shrink-0" />
+                      <span>ចាក់</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-4 h-4 fill-current shrink-0" />
+                      <span>ផ្អាក</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleStop}
+                  disabled={isStopped}
+                  title="បញ្ឈប់ (Stop)"
+                  className="min-h-[42px] px-3 rounded-lg bg-[#171A21] hover:bg-red-500/15 hover:border-red-500/35 disabled:opacity-35 border border-white/10 text-xs font-medium text-[#F4F1EA] flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+                  <span className="hidden md:inline">បញ្ឈប់</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleNextEpisode}
+                  disabled={!hasNextEpisode}
+                  title="ភាគបន្ទាប់ (Next)"
+                  className="min-h-[42px] px-3 rounded-lg bg-[#171A21] hover:bg-white/10 disabled:opacity-35 disabled:hover:bg-[#171A21] border border-white/10 text-xs font-medium text-[#F4F1EA] flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <span className="hidden md:inline">បន្ទាប់</span>
+                  <SkipForward className="w-4 h-4 shrink-0" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-2.5 gap-y-1 text-xs text-[#9A9890] tabular-nums shrink-0">
+                <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#D4A24C]">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>{formatElapsedTime(elapsedSec)}</span>
+                  {currentEpisode?.durationLabel && (
+                    <span className="text-[#9A9890] font-normal">
+                      / {currentEpisode.durationLabel}
+                    </span>
+                  )}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="text-[#F4F1EA] font-semibold">
+                  {currentEpisode?.title || `ភាគ ${String(episodeIndex + 1).padStart(2, '0')}`}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {String(episodeIndex + 1).padStart(2, '0')} / {String(Math.max(1, activeFolder.episodes.length)).padStart(2, '0')}
+                </span>
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+          )}
+
+          {/* Synopsis / Folder Grid Switcher */}
+          {(activeFolder.synopsis || (sourceMode === 'folder' && activeFolder.driveFolderId)) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111318] border border-white/10 rounded-xl px-4 py-3">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#F4F1EA] truncate">
+                  {sourceMode === 'folder'
+                    ? 'កំពុងបង្ហាញថត Google Drive'
+                    : activeFolder.khmerTitle}
+                </p>
+                {activeFolder.synopsis && (
+                  <p className="text-xs text-[#9A9890] mt-0.5 leading-relaxed">{activeFolder.synopsis}</p>
+                )}
+              </div>
               {sourceMode === 'folder' && activeFolder.driveFolderId && (
-                <div className="flex items-center bg-[#090A0D] border border-white/10 rounded-lg p-1 gap-1">
+                <div className="flex items-center bg-[#090A0D] border border-white/10 rounded-lg p-1 gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => setFolderGridMode('grid')}
@@ -421,18 +665,8 @@ export function PlayerView({
                   </button>
                 </div>
               )}
-              {hasNextEpisode && sourceMode === 'episode' && (
-                <button
-                  type="button"
-                  onClick={() => setAutoNextPrompt(true)}
-                  className="min-h-[38px] px-3.5 rounded-lg bg-[#171A21] hover:bg-white/10 border border-white/10 text-xs font-medium text-[#F4F1EA] flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <SkipForward className="w-3.5 h-3.5 text-[#D4A24C]" />
-                  <span>ភាគបន្ទាប់</span>
-                </button>
-              )}
             </div>
-          </div>
+          )}
         </div>
 
         <div className="bg-[#111318] border border-white/10 rounded-xl p-4 space-y-3 h-fit">

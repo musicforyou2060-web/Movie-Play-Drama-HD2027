@@ -49,19 +49,19 @@ body {
 
 @keyframes watermark-drift {
   0% {
-    transform: translate3d(8%, 12%, 0);
+    transform: translate3d(8%, 34%, 0);
   }
   25% {
-    transform: translate3d(62%, 18%, 0);
+    transform: translate3d(42%, 62%, 0);
   }
   50% {
-    transform: translate3d(58%, 74%, 0);
+    transform: translate3d(54%, 38%, 0);
   }
   75% {
-    transform: translate3d(12%, 68%, 0);
+    transform: translate3d(16%, 72%, 0);
   }
   100% {
-    transform: translate3d(8%, 12%, 0);
+    transform: translate3d(8%, 34%, 0);
   }
 }
 
@@ -72,7 +72,7 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .animate-watermark-drift {
     animation: none;
-    transform: translate3d(10%, 14%, 0);
+    transform: translate3d(10%, 66%, 0);
   }
 }
 

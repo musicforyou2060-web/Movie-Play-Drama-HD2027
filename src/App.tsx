@@ -1131,20 +1131,22 @@ export default function App() {
 
       {/* Top Bar Contract */}
       <header className="sticky top-0 z-40 h-16 bg-[#090A0D]/90 backdrop-blur-md border-b border-white/10">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-3 lg:gap-8">
           <button
             type="button"
             onClick={() => setActiveTab('home')}
-            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-[#F4F1EA] whitespace-nowrap shrink-0 hover:text-[#D4A24C] transition-colors"
+            className="flex items-center gap-2 sm:gap-2.5 min-w-0 text-sm sm:text-lg font-bold tracking-tight text-[#F4F1EA] hover:text-[#D4A24C] transition-colors"
           >
-            <span className="w-9 h-9 rounded-lg bg-white p-0.5 border border-white/20 flex items-center justify-center overflow-hidden shrink-0">
+            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-white p-0.5 border border-white/20 flex items-center justify-center overflow-hidden shrink-0">
               <img
                 src={vault.settings.logoUrl || DEFAULT_APP_SETTINGS.logoUrl}
                 alt={vault.settings.appName}
                 className="w-full h-full object-contain"
               />
             </span>
-            <span>{vault.settings.appName}</span>
+            <span className="truncate max-w-[145px] sm:max-w-none whitespace-nowrap">
+              {vault.settings.appName}
+            </span>
           </button>
 
           <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-[#9A9890]">
