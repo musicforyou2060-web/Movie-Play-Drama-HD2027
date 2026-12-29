@@ -81,6 +81,7 @@ import {
   deleteFolderDoc,
   deletePlanDoc,
   ensureUserProfile,
+  isTransientFirestoreOfflineError,
   redeemKeyTx,
   rejectPaymentTx,
   resetDeviceBindingAdmin,
@@ -300,8 +301,12 @@ export default function App() {
           });
           setCurrentProfile(profile);
         } catch (err) {
-          console.error('Failed to ensure user profile:', err);
-          notify('មានបញ្ហាក្នុងការផ្ទុកគណនី Firestore។', 'error');
+          if (isTransientFirestoreOfflineError(err)) {
+            console.warn('Firestore temporarily offline during profile load; waiting for live reconnect.');
+          } else {
+            console.error('Failed to ensure user profile:', err);
+            notify('មានបញ្ហាក្នុងការផ្ទុកគណនី Firestore។', 'error');
+          }
         }
       } else {
         setCurrentProfile(null);

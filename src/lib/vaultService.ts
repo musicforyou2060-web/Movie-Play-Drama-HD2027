@@ -49,6 +49,24 @@ function requireDb() {
   return db;
 }
 
+export function isTransientFirestoreOfflineError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('Could not reach Cloud Firestore') ||
+    msg.includes('network-request-failed')
+  );
+}
+
+async function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function ensureUserProfile(
   user: User,
   opts?: { displayName?: string; referredBy?: string }
@@ -56,39 +74,57 @@ export async function ensureUserProfile(
   const firestore = requireDb();
   const ref = doc(firestore, 'users', user.uid);
   const serverNow = Math.max(await fetchServerNowMs(), Timestamp.now().toMillis());
+  const retryDelays = [900, 2000, 3500];
 
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const existing = snap.data() as UserProfile;
-      // Only update harmless heartbeat field (never touch role, walletBalance, expiresAt, banned)
-      await updateDoc(ref, {
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const existing = snap.data() as UserProfile;
+        // Only update harmless heartbeat field (never touch role, walletBalance, expiresAt, banned)
+        await updateDoc(ref, {
+          lastSeenAt: serverNow,
+          ...(existing.referredBy || !opts?.referredBy ? {} : { referredBy: opts.referredBy }),
+        }).catch(() => {});
+        return existing;
+      }
+
+      // Anti-escalation guarantee: every new account ALWAYS starts as USER with balance 0 and expiresAt 0
+      const profile: UserProfile = {
+        uid: user.uid,
+        email: user.email || '',
+        displayName: (
+          opts?.displayName ||
+          user.displayName ||
+          user.email?.split('@')[0] ||
+          'សមាជិក'
+        ).slice(0, 80),
+        role: 'USER',
+        walletBalance: 0,
+        expiresAt: 0,
+        banned: false,
+        inviteCode: generateInviteCode(user.uid),
+        referredBy: (opts?.referredBy || '').slice(0, 64),
+        createdAt: serverNow,
         lastSeenAt: serverNow,
-        ...(existing.referredBy || !opts?.referredBy ? {} : { referredBy: opts.referredBy }),
-      }).catch(() => {});
-      return existing;
+      };
+
+      await setDoc(ref, profile);
+      return profile;
+    } catch (err) {
+      if (isTransientFirestoreOfflineError(err) && attempt < retryDelays.length) {
+        await waitMs(retryDelays[attempt]);
+        continue;
+      }
+      if (isTransientFirestoreOfflineError(err)) {
+        // Re-throw raw transient offline error so callers can wait cleanly for live onSnapshot reconnect
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
     }
-
-    // Anti-escalation guarantee: every new account ALWAYS starts as USER with balance 0 and expiresAt 0
-    const profile: UserProfile = {
-      uid: user.uid,
-      email: user.email || '',
-      displayName: (opts?.displayName || user.displayName || user.email?.split('@')[0] || 'សមាជិក').slice(0, 80),
-      role: 'USER',
-      walletBalance: 0,
-      expiresAt: 0,
-      banned: false,
-      inviteCode: generateInviteCode(user.uid),
-      referredBy: (opts?.referredBy || '').slice(0, 64),
-      createdAt: serverNow,
-      lastSeenAt: serverNow,
-    };
-
-    await setDoc(ref, profile);
-    return profile;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
   }
+
+  throw new Error('Failed to connect to Cloud Firestore.');
 }
 
 export async function writeActivityLog(

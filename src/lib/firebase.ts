@@ -90,15 +90,18 @@ if (isFirebaseConfigured) {
     // Ignore persistence errors in restricted browser storage contexts
   });
   try {
-    dbInstance = initializeFirestore(
-      appInstance,
-      {
-        experimentalAutoDetectLongPolling: true,
-        experimentalLongPollingOptions: { timeoutSeconds: 20 },
-        ignoreUndefinedProperties: true,
-      },
-      resolvedConfig.firestoreDatabaseId
-    );
+    const firestoreSettings = {
+      ...(typeof window !== 'undefined'
+        ? {
+            experimentalForceLongPolling: true,
+            experimentalLongPollingOptions: { timeoutSeconds: 20 },
+          }
+        : {}),
+      ignoreUndefinedProperties: true,
+    };
+    dbInstance = resolvedConfig.firestoreDatabaseId
+      ? initializeFirestore(appInstance, firestoreSettings, resolvedConfig.firestoreDatabaseId)
+      : initializeFirestore(appInstance, firestoreSettings);
   } catch {
     dbInstance = resolvedConfig.firestoreDatabaseId
       ? getFirestore(appInstance, resolvedConfig.firestoreDatabaseId)
