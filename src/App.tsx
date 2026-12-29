@@ -1338,46 +1338,69 @@ export default function App() {
         {activeTab === 'home' && (
           <div className="max-w-7xl mx-auto space-y-10">
             {featuredFolder ? (
-              <section className="relative rounded-2xl overflow-hidden border border-white/10 min-h-[340px] md:min-h-[420px] flex items-end">
+              <section className="relative rounded-2xl overflow-hidden border border-white/10 bg-[#0D0F14]">
+                {/* Soft blurred cinema atmosphere behind the crisp uncropped featured poster */}
                 <PosterImage
                   src={featuredFolder.thumbnailUrl || HERO_BANNER_IMAGE}
-                  alt={featuredFolder.khmerTitle}
-                  title={featuredFolder.khmerTitle}
-                  className="absolute inset-0 w-full h-full object-cover"
+                  alt=""
+                  className="absolute inset-0 w-full h-full opacity-25 blur-2xl scale-110 pointer-events-none"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/60 to-transparent" />
-                <div className="relative z-10 p-6 sm:p-10 max-w-2xl space-y-4">
-                  <div className="flex items-center gap-2 text-xs text-[#D4A24C]">
-                    <span>រឿងពិសេស</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{featuredFolder.genre}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{featuredFolder.episodes.length} ភាគ</span>
-                  </div>
-                  <h1 className="text-3xl sm:text-5xl font-bold text-[#F4F1EA] leading-tight [text-wrap:balance]">
-                    {featuredFolder.khmerTitle || featuredFolder.title}
-                  </h1>
-                  <p className="text-sm sm:text-base text-[#F4F1EA]/80 leading-relaxed max-w-xl">
-                    {featuredFolder.synopsis}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-3 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => openFolderPlayer(featuredFolder)}
-                      className="min-h-[46px] px-6 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 transition-colors"
-                    >
-                      <Play className="w-4 h-4 fill-current" />
-                      <span>{currentProfile ? 'ទស្សនាឥឡូវ' : 'ចូលដើម្បីទស្សនា'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        currentProfile ? setActiveTab('invite') : setAuthModalOpen(true)
-                      }
-                      className="min-h-[46px] px-5 rounded-lg bg-white/10 hover:bg-white/15 backdrop-blur-sm text-[#F4F1EA] text-sm font-medium transition-colors"
-                    >
-                      Invite Friends
-                    </button>
+                <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/75 to-[#090A0D]/55" />
+
+                <div className="relative z-10 p-4 sm:p-8 flex flex-col sm:flex-row items-center sm:items-end gap-5 sm:gap-8">
+                  {/* Complete, uncropped, uncovered Featured Thumbnail */}
+                  <button
+                    type="button"
+                    onClick={() => openFolderPlayer(featuredFolder)}
+                    className="w-full max-w-[260px] sm:w-[210px] md:w-[240px] shrink-0 rounded-xl overflow-hidden border border-white/15 bg-[#090A0D] shadow-[0_16px_40px_rgba(0,0,0,0.65)] hover:border-[#D4A24C]/60 transition-colors"
+                  >
+                    <PosterImage
+                      src={featuredFolder.thumbnailUrl || HERO_BANNER_IMAGE}
+                      alt={featuredFolder.khmerTitle}
+                      title={featuredFolder.khmerTitle}
+                      fit="contain"
+                      className="w-full h-auto max-h-[380px]"
+                    />
+                  </button>
+
+                  <div className="flex-1 w-full text-center sm:text-left space-y-3 sm:space-y-4">
+                    <div className="flex items-center justify-center sm:justify-start gap-2 text-xs text-[#D4A24C]">
+                      <span>រឿងពិសេស</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{featuredFolder.genre}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{featuredFolder.episodes.length} ភាគ</span>
+                    </div>
+                    <h1 className="text-2xl sm:text-4xl lg:text-5xl font-bold text-[#F4F1EA] leading-tight [text-wrap:balance]">
+                      {featuredFolder.khmerTitle || featuredFolder.title}
+                    </h1>
+                    {featuredFolder.englishTitle && (
+                      <p className="text-xs sm:text-sm text-[#9A9890]">{featuredFolder.englishTitle}</p>
+                    )}
+                    {featuredFolder.synopsis && (
+                      <p className="text-xs sm:text-sm md:text-base text-[#F4F1EA]/80 leading-relaxed max-w-xl mx-auto sm:mx-0">
+                        {featuredFolder.synopsis}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openFolderPlayer(featuredFolder)}
+                        className="min-h-[46px] px-6 rounded-lg bg-[#D4A24C] hover:bg-[#E5B869] text-[#090A0D] text-sm font-semibold flex items-center gap-2 transition-colors"
+                      >
+                        <Play className="w-4 h-4 fill-current" />
+                        <span>{currentProfile ? 'ទស្សនាឥឡូវ' : 'ចូលដើម្បីទស្សនា'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          currentProfile ? setActiveTab('invite') : setAuthModalOpen(true)
+                        }
+                        className="min-h-[46px] px-5 rounded-lg bg-white/10 hover:bg-white/15 backdrop-blur-sm text-[#F4F1EA] text-sm font-medium transition-colors"
+                      >
+                        Invite Friends
+                      </button>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -1531,28 +1554,17 @@ export default function App() {
                         onClick={() => openFolderPlayer(folder)}
                         className="group text-left bg-[#111318] border border-white/10 rounded-xl overflow-hidden hover:border-[#D4A24C]/50 transition-colors flex flex-col"
                       >
-                        <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#090A0D]">
+                        <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#090A0D] flex items-center justify-center">
                           <PosterImage
                             src={folder.thumbnailUrl}
                             alt={folder.khmerTitle}
                             title={folder.khmerTitle}
-                            className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                            fit="contain"
+                            className="w-full h-full group-hover:scale-[1.02] transition-transform duration-200"
                           />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                          <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] text-[#F4F1EA]/90">
-                            <span className="tabular-nums">{folder.episodes.length} ភាគ</span>
-                            <span className="flex items-center gap-1">
-                              {unlocked ? (
-                                <Play className="w-3 h-3 text-[#D4A24C] fill-[#D4A24C]" />
-                              ) : (
-                                <Lock className="w-3 h-3 text-[#F4F1EA]/80" />
-                              )}
-                              <span>{unlocked ? 'បើក' : 'ជាប់សោ'}</span>
-                            </span>
-                          </div>
                         </div>
 
-                        <div className="p-3.5 space-y-1 flex-1 flex flex-col justify-between">
+                        <div className="p-3 sm:p-3.5 space-y-1.5 flex-1 flex flex-col justify-between">
                           <div>
                             <h3 className="text-sm font-semibold text-[#F4F1EA] line-clamp-1">
                               {folder.khmerTitle || folder.title}
@@ -1561,9 +1573,19 @@ export default function App() {
                               {folder.englishTitle || folder.genre}
                             </p>
                           </div>
-                          <p className="text-[11px] text-[#9A9890] pt-1">
-                            {folder.genre} · {folder.views.toLocaleString()} views
-                          </p>
+                          <div className="pt-1 border-t border-white/5 flex items-center justify-between gap-2 text-[11px] text-[#9A9890]">
+                            <span className="tabular-nums truncate">
+                              {folder.episodes.length} ភាគ · {folder.views.toLocaleString()} views
+                            </span>
+                            <span className="flex items-center gap-1 shrink-0 font-medium text-[#F4F1EA]/90">
+                              {unlocked ? (
+                                <Play className="w-3 h-3 text-[#D4A24C] fill-[#D4A24C]" />
+                              ) : (
+                                <Lock className="w-3 h-3 text-[#9A9890]" />
+                              )}
+                              <span>{unlocked ? 'បើក' : 'ជាប់សោ'}</span>
+                            </span>
+                          </div>
                         </div>
                       </button>
                     );

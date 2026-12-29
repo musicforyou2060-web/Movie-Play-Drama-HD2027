@@ -29,7 +29,7 @@ import {
   formatDateKm,
   formatUsd,
   pasteFromClipboard,
-  readFileAsDataUrl,
+  readAndCompressImageAsDataUrl,
 } from '../lib/driveUtils';
 import { KhqrPanel } from './KhqrPanel';
 
@@ -144,15 +144,13 @@ export function RedeemAndTimerView({
   const handleReceiptChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 400_000) {
-      onNotify('សូមជ្រើសរូបភាពបង្កាន់ដៃទំហំតូចជាង 400KB។', 'error');
-      return;
-    }
     try {
-      const { dataUrl } = await readFileAsDataUrl(file);
+      const { dataUrl } = await readAndCompressImageAsDataUrl(file, 420_000, 1024);
       setReceiptDataUrl(dataUrl);
     } catch {
       onNotify('មិនអាចអានឯកសាររូបភាពបានទេ។', 'error');
+    } finally {
+      e.target.value = '';
     }
   };
 

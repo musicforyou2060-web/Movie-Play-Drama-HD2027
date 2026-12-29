@@ -1087,12 +1087,13 @@ export function PlayerView({
                 onClick={() => onSelectFolder(item)}
                 className="group text-left bg-[#111318] border border-white/10 rounded-xl overflow-hidden hover:border-[#D4A24C]/50 transition-colors"
               >
-                <div className="aspect-[3/4] w-full overflow-hidden bg-[#090A0D]">
+                <div className="aspect-[3/4] w-full overflow-hidden bg-[#090A0D] flex items-center justify-center">
                   <PosterImage
                     src={item.thumbnailUrl}
                     alt={item.khmerTitle}
                     title={item.khmerTitle}
-                    className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                    fit="contain"
+                    className="w-full h-full group-hover:scale-[1.02] transition-transform duration-200"
                   />
                 </div>
                 <div className="p-3 flex items-center justify-between gap-2">

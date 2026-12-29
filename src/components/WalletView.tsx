@@ -6,7 +6,7 @@ import type {
   UserProfile,
   WalletTransaction,
 } from '../types/vault';
-import { formatDateKm, formatUsd, readFileAsDataUrl } from '../lib/driveUtils';
+import { formatDateKm, formatUsd, readAndCompressImageAsDataUrl } from '../lib/driveUtils';
 import { KhqrPanel } from './KhqrPanel';
 
 interface WalletViewProps {
@@ -53,15 +53,13 @@ export function WalletView({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 400_000) {
-      onNotify('សូមជ្រើសរូបភាពបង្កាន់ដៃទំហំតូចជាង 400KB។', 'error');
-      return;
-    }
     try {
-      const { dataUrl } = await readFileAsDataUrl(file);
+      const { dataUrl } = await readAndCompressImageAsDataUrl(file, 420_000, 1024);
       setReceiptDataUrl(dataUrl);
     } catch {
       onNotify('មិនអាចផ្ទុករូបភាពបានទេ។', 'error');
+    } finally {
+      e.target.value = '';
     }
   };
 

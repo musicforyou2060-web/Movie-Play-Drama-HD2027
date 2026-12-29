@@ -16,7 +16,7 @@ import {
   createSafeId,
   extractDriveFileId,
   extractDriveFolderId,
-  readFileAsDataUrl,
+  readAndCompressImageAsDataUrl,
 } from '../lib/driveUtils';
 import { PosterImage } from './PosterImage';
 
@@ -176,16 +176,16 @@ export function AdminFolderEditor({
   const handleThumbUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 450_000) {
-      onNotify('សូមជ្រើសរូបភាព Thumbnail ទំហំតូចជាង 450KB។', 'error');
-      return;
-    }
     try {
-      const { dataUrl, mimeType } = await readFileAsDataUrl(file);
+      // Accepts any image size (no MB limit) and optimizes cleanly for Firestore storage
+      const { dataUrl, mimeType } = await readAndCompressImageAsDataUrl(file, 420_000, 1080);
       setThumbnailUrl(dataUrl);
       setThumbnailMime(mimeType);
+      onNotify('បានដាក់រូបភាព Thumbnail រួចរាល់។', 'success');
     } catch {
       onNotify('មិនអាចផ្ទុករូបភាពបានទេ។', 'error');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -455,12 +455,13 @@ export function AdminFolderEditor({
 
         {/* Thumbnail upload & URL */}
         <div className="space-y-3">
-          <p className="text-xs font-medium text-[#9A9890]">រូបភាព Thumbnail</p>
-          <div className="aspect-[3/4] w-full rounded-xl overflow-hidden border border-white/10 bg-[#090A0D]">
+          <p className="text-xs font-medium text-[#9A9890]">រូបភាព Thumbnail (មិនកំណត់ MB)</p>
+          <div className="aspect-[3/4] w-full rounded-xl overflow-hidden border border-white/10 bg-[#090A0D] flex items-center justify-center">
             <PosterImage
               src={thumbnailUrl}
               alt={khmerTitle || 'Preview'}
               title={khmerTitle || 'Thumbnail Preview'}
+              fit="contain"
               className="w-full h-full"
             />
           </div>
@@ -473,7 +474,7 @@ export function AdminFolderEditor({
           />
           <label className="w-full min-h-[40px] rounded-lg border border-dashed border-white/20 hover:border-[#D4A24C]/60 bg-[#090A0D] text-xs text-[#F4F1EA] flex items-center justify-center gap-1.5 cursor-pointer">
             <Upload className="w-3.5 h-3.5 text-[#D4A24C]" />
-            <span>ផ្ទុករូបភាព Cover</span>
+            <span>ផ្ទុករូបភាព Cover (មិនកំណត់ MB)</span>
             <input type="file" accept="image/*" className="hidden" onChange={handleThumbUpload} />
           </label>
         </div>

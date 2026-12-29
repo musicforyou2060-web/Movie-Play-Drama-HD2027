@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Film } from 'lucide-react';
 import { isValidImageUrl } from '../lib/driveUtils';
 
@@ -7,10 +7,22 @@ interface PosterImageProps {
   alt: string;
   title?: string;
   className?: string;
+  fit?: 'cover' | 'contain';
 }
 
-export function PosterImage({ src, alt, title, className = '' }: PosterImageProps) {
+export function PosterImage({
+  src,
+  alt,
+  title,
+  className = '',
+  fit = 'cover',
+}: PosterImageProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
   const valid = Boolean(src && isValidImageUrl(src) && !failed);
 
   if (!valid) {
@@ -34,7 +46,7 @@ export function PosterImage({ src, alt, title, className = '' }: PosterImageProp
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-cover ${className}`}
+      className={`${fit === 'contain' ? 'object-contain' : 'object-cover'} ${className}`}
       loading="lazy"
     />
   );

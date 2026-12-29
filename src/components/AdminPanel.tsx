@@ -248,12 +248,8 @@ export function AdminPanel({
   const handleKhqrUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 450_000) {
-      onNotify('សូមជ្រើសរូបភាព KHQR ទំហំតូចជាង 450KB។', 'error');
-      return;
-    }
     try {
-      const { dataUrl } = await readFileAsDataUrl(file);
+      const { dataUrl } = await readAndCompressImageAsDataUrl(file, 420_000, 1024);
       const next = { ...draftSettings, khqrImageUrl: dataUrl };
       setDraftSettings(next);
       await onSaveSettings(next);
@@ -262,8 +258,11 @@ export function AdminPanel({
       setSettingsSavedAt(
         new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
       );
+      onNotify('បានដាក់រូបភាព KHQR រួចរាល់។', 'success');
     } catch {
       onNotify('មិនអាចផ្ទុករូបភាព KHQR បានទេ។', 'error');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -411,7 +410,7 @@ export function AdminPanel({
                         {String(idx + 1).padStart(2, '0')}
                       </span>
                       <div className="w-10 h-12 rounded overflow-hidden bg-[#090A0D] shrink-0">
-                        <PosterImage src={f.thumbnailUrl} alt={f.khmerTitle} className="w-full h-full" />
+                        <PosterImage src={f.thumbnailUrl} alt={f.khmerTitle} fit="contain" className="w-full h-full" />
                       </div>
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-[#F4F1EA] truncate">{f.khmerTitle || f.title}</p>
@@ -561,7 +560,7 @@ export function AdminPanel({
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
                       <div className="w-14 h-20 rounded-lg overflow-hidden bg-[#090A0D] shrink-0 border border-white/10">
-                        <PosterImage src={folder.thumbnailUrl} alt={folder.khmerTitle} className="w-full h-full" />
+                        <PosterImage src={folder.thumbnailUrl} alt={folder.khmerTitle} fit="contain" className="w-full h-full" />
                       </div>
                       <div className="min-w-0 space-y-1">
                         <p className="text-sm font-semibold text-[#F4F1EA] truncate">
